@@ -104,7 +104,7 @@ Find tickets that:
 jira -H "Content-Type: application/json" \
   -X POST "$JB/rest/api/3/search/jql" \
   -d "{
-    \"jql\": \"labels = \\\"pmr-ai\\\" AND assignee = \\\"${AGENT_ACCOUNT_ID}\\\" AND labels NOT IN (\\\"pmr-ai-ready\\\") AND statusCategory != Done ORDER BY created ASC\",
+    \"jql\": \"project IN (\\\"ROSAENG\\\", \\\"MCS\\\") AND labels = \\\"pmr-ai\\\" AND assignee = \\\"${AGENT_ACCOUNT_ID}\\\" AND labels NOT IN (\\\"pmr-ai-ready\\\") AND statusCategory != Done ORDER BY created ASC\",
     \"fields\": [\"summary\",\"description\",\"labels\",\"assignee\",\"reporter\",\"status\",\"comment\"],
     \"maxResults\": 50
   }"
