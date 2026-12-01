@@ -535,9 +535,45 @@ FORK_OWNER=rosa-agent UPSTREAM=<owner>/<repo> \
 ## 12. Link back to the ticket and signal review-pending
 
 If step 10 didn't already fire for this run: add a Jira remote (web) link on
-the ticket pointing at the new PR (`POST .../remotelink`), post a short
-comment summarizing what was changed and why, then swap labels to signal the
-handoff to `job-pmr-pr-review`:
+the ticket pointing at the new PR (`POST .../remotelink`), then post a Jira
+comment that summarizes what was changed and why **and @mentions the reporter**
+so they are notified the fix is up for review. Use the reporter's `accountId`
+from `issue.fields.reporter` (already fetched in step 2):
+
+```shell
+# Build ADF comment body with @mention of the reporter
+jira -H "Content-Type: application/json" \
+  -X POST "$JB/rest/api/3/issue/<ISSUE-KEY>/comment" \
+  -d '{
+    "body": {
+      "type": "doc",
+      "version": 1,
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "mention",
+              "attrs": { "id": "<REPORTER_ACCOUNT_ID>", "text": "@<REPORTER_DISPLAY_NAME>" }
+            },
+            {
+              "type": "text",
+              "text": " — a fix for this action item is now open for review: <PR_URL>"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            { "type": "text", "text": "<one-paragraph summary of what was changed and why>" }
+          ]
+        }
+      ]
+    }
+  }'
+```
+
+Then swap labels to signal the handoff to `job-pmr-pr-review`:
 
 ```shell
 # Replace pmr-ai-wip with pmr-pr-pending
