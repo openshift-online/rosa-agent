@@ -48,10 +48,10 @@ metadata:
   name: pmr-remediation-analysis
   namespace: rosa-agent-stage
 spec:
-  # Weekdays at 20:00 UTC = 10:00 HST (HST is UTC-10 year-round, no DST).
-  # Runs before pmr-action-item (21:00 UTC) and pmr-pr-review (22:00 UTC)
-  # so the pipeline stages execute in order within the same nightly window.
-  schedule: "0 20 * * 1-5"
+  # Every hour on weekdays. Runs frequently so new pmr-ai tickets are
+  # analyzed and tagged pmr-ai-ready within an hour of being assigned,
+  # keeping the grooming gate from waiting on a nightly batch window.
+  schedule: "0 * * * 1-5"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
