@@ -104,7 +104,7 @@ spec:
                 - name: NAME
                   value: pmr-action-item
                 - name: PROMPT
-                  value: "/job-pmr-action-item"
+                  value: "/pmr-action-item"
                 - name: OPENSHELL_OIDC_CLIENT_SECRET
                   valueFrom:
                     secretKeyRef:

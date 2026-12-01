@@ -99,7 +99,7 @@ spec:
                 - name: NAME
                   value: pmr-remediation-analysis
                 - name: PROMPT
-                  value: "/job-pmr-remediation-analysis"
+                  value: "/pmr-remediation-analysis"
                 - name: OPENSHELL_OIDC_CLIENT_SECRET
                   valueFrom:
                     secretKeyRef:
