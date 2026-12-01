@@ -47,8 +47,8 @@ distributed lock that makes this work across concurrent runs.
 Example enumerator JQL:
 
 ```text
-labels = "pmr-ai" AND labels = "pmr-ai-ready" AND assignee = "<rosa-agent accountId>"
-  AND statusCategory = "To Do" ORDER BY created ASC
+project IN ("ROSAENG", "MCS") AND labels = "pmr-ai" AND labels = "pmr-ai-ready"
+  AND assignee = "<rosa-agent accountId>" AND statusCategory = "To Do" ORDER BY created ASC
 ```
 
 Retrieval/mechanics that are genuinely deterministic (fork sync, failure

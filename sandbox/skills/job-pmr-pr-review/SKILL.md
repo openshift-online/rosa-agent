@@ -50,7 +50,7 @@ Run both queries and process the results independently.
 jira -H "Content-Type: application/json" \
   -X POST "$JB/rest/api/3/search/jql" \
   -d '{
-    "jql": "labels = \"pmr-pr-pending\" AND statusCategory != Done ORDER BY updated ASC",
+    "jql": "project IN (\"ROSAENG\", \"MCS\") AND labels = \"pmr-pr-pending\" AND statusCategory != Done ORDER BY updated ASC",
     "fields": ["summary", "labels", "status", "comment"],
     "maxResults": 50
   }'
@@ -62,7 +62,7 @@ jira -H "Content-Type: application/json" \
 jira -H "Content-Type: application/json" \
   -X POST "$JB/rest/api/3/search/jql" \
   -d '{
-    "jql": "labels = \"pmr-pr-changes-requested\" AND labels NOT IN (\"pmr-ai-blocked\") AND statusCategory != Done ORDER BY updated ASC",
+    "jql": "project IN (\"ROSAENG\", \"MCS\") AND labels = \"pmr-pr-changes-requested\" AND labels NOT IN (\"pmr-ai-blocked\") AND statusCategory != Done ORDER BY updated ASC",
     "fields": ["summary", "labels", "status", "comment"],
     "maxResults": 50
   }'
