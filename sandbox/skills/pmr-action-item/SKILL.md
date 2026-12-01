@@ -49,7 +49,7 @@ AGENT_ACCOUNT_ID=$(jira -H "Accept: application/json" "$JB/rest/api/3/myself" \
 jira -H "Content-Type: application/json" \
   -X POST "$JB/rest/api/3/search/jql" \
   -d "{
-    \"jql\": \"labels = \\\"pmr-ai\\\" AND labels = \\\"pmr-ai-ready\\\" AND assignee = \\\"${AGENT_ACCOUNT_ID}\\\" AND statusCategory = \\\"To Do\\\" ORDER BY created ASC\",
+    \"jql\": \"project IN (\\\"ROSAENG\\\", \\\"MCS\\\") AND labels = \\\"pmr-ai\\\" AND labels = \\\"pmr-ai-ready\\\" AND assignee = \\\"${AGENT_ACCOUNT_ID}\\\" AND statusCategory = \\\"To Do\\\" ORDER BY created ASC\",
     \"fields\": [\"summary\", \"status\", \"labels\"],
     \"maxResults\": 20
   }"
@@ -107,8 +107,8 @@ distributed lock that makes this work across concurrent runs.
 Example enumerator JQL:
 
 ```text
-labels = "pmr-ai" AND labels = "pmr-ai-ready" AND assignee = "<rosa-agent accountId>"
-  AND statusCategory = "To Do" ORDER BY created ASC
+project IN ("ROSAENG", "MCS") AND labels = "pmr-ai" AND labels = "pmr-ai-ready"
+  AND assignee = "<rosa-agent accountId>" AND statusCategory = "To Do" ORDER BY created ASC
 ```
 
 Retrieval/mechanics that are genuinely deterministic (fork sync, failure
