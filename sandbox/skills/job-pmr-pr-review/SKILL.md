@@ -50,7 +50,7 @@ Run both queries and process the results independently.
 jira -H "Content-Type: application/json" \
   -X POST "$JB/rest/api/3/search/jql" \
   -d '{
-    "jql": "project IN (\"ROSAENG\", \"MCS\") AND labels = \"pmr-pr-pending\" AND statusCategory != Done ORDER BY updated ASC",
+    "jql": "project IN (\"ROSAENG\", \"MCS\") AND labels = \"pmr-pr-pending\" AND labels NOT IN (\"pmr-ai-blocked\") AND statusCategory != Done ORDER BY updated ASC",
     "fields": ["summary", "labels", "status", "comment"],
     "maxResults": 50
   }'
@@ -82,6 +82,11 @@ jira -H "Accept: application/json" \
 
 Scan for a GitHub PR URL matching `https://github.com/<owner>/<repo>/pull/<number>`.
 Use the first match.
+
+**Validate the owner against the allow list** before making any GitHub call.
+Permitted owners are: `openshift-online`, `openshift`. If the URL's owner is
+not in this list, post a Jira comment noting the unexpected owner and skip the
+ticket — do not modify labels.
 
 If no PR URL is found:
 
