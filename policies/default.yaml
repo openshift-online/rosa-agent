@@ -48,6 +48,11 @@ filesystem_policy:
 # attached has no GitHub egress at all.
 # NOTE: Vertex AI egress is intentionally NOT in this baked policy. See
 # provider-profiles/google-vertex-ai.yaml.
+# NOTE: OCM and Backplane egress is intentionally NOT in this baked policy.
+# See provider-profiles/ocm.yaml. The OCM profile composes deny_rules for
+# credential-bearing GETs and dangerous kube-API operations (exec, secrets)
+# with method/path enforcement. A coarse block here would union over those
+# restrictions. Attach the rosa-agent-ocm provider to grant OCM access.
 # NOTE: OpenShell gateway and Keycloak egress are intentionally NOT in this
 # baked policy. The `openshell` provider profile (provider-profiles/openshell.yaml)
 # composes Keycloak endpoints (keycloak.hyp2.infra.hypershell.app and any

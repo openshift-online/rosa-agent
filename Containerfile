@@ -8,6 +8,7 @@ ARG STATICCHECK_VERSION=2026.2.2
 ARG SHELLCHECK_VERSION=0.10.0
 ARG GLAB_VERSION=1.128.0
 ARG OPENSHELLCTL_VERSION=0.1.5
+ARG BACKPLANE_TOOLS_VERSION=1.6.2
 
 RUN set -eux; \
     dnf -y install --setopt=install_weak_deps=False --nodocs \
@@ -50,8 +51,26 @@ RUN set -eux; \
       "https://github.com/openshift-online/openshellctl/releases/download/v${OPENSHELLCTL_VERSION}/openshellctl_Linux_${OCTL_ARCH}.tar.gz"; \
     tar --no-same-owner -C /tmp -xzf /tmp/openshellctl.tar.gz openshellctl; \
     install -m0755 /tmp/openshellctl /usr/local/bin/openshellctl; \
+    # --- backplane-tools (oc + ocm) --- plan 0027
+    # Uses backplane-tools to install oc and ocm, matching ocm-container's
+    # install method. backplane-tools handles version resolution, checksum
+    # verification (GPG-signed for oc), and architecture detection.
+    # TODO: backplane-tools always fetches latest; pin oc/ocm versions once
+    # backplane-tools supports --version, or switch to direct downloads.
+    curl -fsSLo "/tmp/backplane-tools_${BACKPLANE_TOOLS_VERSION}_linux_${ARCH}.tar.gz" \
+      "https://github.com/openshift/backplane-tools/releases/download/v${BACKPLANE_TOOLS_VERSION}/backplane-tools_${BACKPLANE_TOOLS_VERSION}_linux_${ARCH}.tar.gz"; \
+    curl -fsSLo /tmp/backplane-tools-checksums.txt \
+      "https://github.com/openshift/backplane-tools/releases/download/v${BACKPLANE_TOOLS_VERSION}/checksums.txt"; \
+    (cd /tmp && grep "backplane-tools_${BACKPLANE_TOOLS_VERSION}_linux_${ARCH}.tar.gz" backplane-tools-checksums.txt | sha256sum -c); \
+    tar --no-same-owner -C /tmp -xzf "/tmp/backplane-tools_${BACKPLANE_TOOLS_VERSION}_linux_${ARCH}.tar.gz" backplane-tools; \
+    install -m0755 /tmp/backplane-tools /usr/local/bin/backplane-tools; \
+    /usr/local/bin/backplane-tools install oc ocm; \
+    cp -H /root/.local/bin/backplane/latest/oc /usr/local/bin/oc; \
+    cp -H /root/.local/bin/backplane/latest/ocm /usr/local/bin/ocm; \
+    /usr/local/bin/oc version --client; \
+    /usr/local/bin/ocm version; \
     # --- cleanup ---
-    rm -rf /tmp/*
+    rm -rf /tmp/* /root/.local/bin/backplane
 
 # --- Claude Code signed repo ---
 RUN set -eux; \
@@ -97,6 +116,8 @@ COPY --from=builder /usr/local/bin/staticcheck /usr/local/bin/staticcheck
 COPY --from=builder /usr/local/bin/shellcheck /usr/local/bin/shellcheck
 COPY --from=builder /usr/local/bin/glab /usr/local/bin/glab
 COPY --from=builder /usr/local/bin/openshellctl /usr/local/bin/openshellctl
+COPY --from=builder /usr/local/bin/ocm /usr/local/bin/ocm
+COPY --from=builder /usr/local/bin/oc /usr/local/bin/oc
 COPY --from=builder /usr/bin/claude /usr/bin/claude
 
 # --- user model (mirrors NVIDIA OpenShell-Community base sandbox) ---

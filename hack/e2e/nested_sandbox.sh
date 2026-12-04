@@ -30,12 +30,26 @@ VAULT_PREFIX=${OPENSHELL_VAULT_FIELD_PREFIX:-hypershell}
 GATEWAY_NAME=${GATEWAY_NAME:-rosa-agent}
 IMAGE=${IMAGE:-quay.io/redhat-services-prod/rosa-tenant/rosa-agent/rosa-agent:latest}
 
-# Read non-secret OIDC/gateway values from Vault so nothing environment-specific
-# is hardcoded in this script.
-GATEWAY_ENDPOINT=$(vault kv get -mount="$VAULT_MOUNT" -field="${VAULT_PREFIX}-gateway-endpoint" "$VAULT_PATH")
-OIDC_ISSUER=$(vault kv get -mount="$VAULT_MOUNT" -field="${VAULT_PREFIX}-oidc-issuer" "$VAULT_PATH")
-OIDC_CLIENT_ID=$(vault kv get -mount="$VAULT_MOUNT" -field="${VAULT_PREFIX}-oidc-client-id" "$VAULT_PATH")
-OIDC_AUDIENCE=$(vault kv get -mount="$VAULT_MOUNT" -field="${VAULT_PREFIX}-oidc-audience" "$VAULT_PATH")
+# Derive the vault tier from the field prefix: "hypershell" → production,
+# "hypershell-staging" → staging, "hypershell-integration" → integration.
+# This keeps one source of truth (OPENSHELL_VAULT_FIELD_PREFIX) for both
+# openshellctl and the nested vault reads below.
+case "$VAULT_PREFIX" in
+  hypershell)              VAULT_TIER=production ;;
+  hypershell-staging)      VAULT_TIER=staging ;;
+  hypershell-integration)  VAULT_TIER=integration ;;
+  *)  echo "ERROR: unknown OPENSHELL_VAULT_FIELD_PREFIX: $VAULT_PREFIX" >&2; exit 1 ;;
+esac
+
+# Read non-secret OIDC/gateway values from the nested hypershell object in Vault.
+_vault_hs() {
+  vault kv get -mount="$VAULT_MOUNT" -format=json "$VAULT_PATH" \
+    | jq -er ".data.data.hypershell.\"${VAULT_TIER}\".${1}"
+}
+GATEWAY_ENDPOINT=$(_vault_hs '"gateway-endpoint"')
+OIDC_ISSUER=$(_vault_hs 'oidc.issuer')
+OIDC_CLIENT_ID=$(_vault_hs 'oidc."client-id"')
+OIDC_AUDIENCE=$(_vault_hs 'oidc.audience')
 
 # Unique run id keeps concurrent E2E runs from colliding.
 RUN_ID=$(date +%s)

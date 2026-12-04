@@ -503,6 +503,11 @@ class DefaultVaultReader:
             for part in json_path.lstrip(".").split("."):
                 if part:
                     val = val[part]
+            if isinstance(val, dict):
+                raise ValueError(
+                    f"json_path '{json_path}' on field '{field}' resolved to "
+                    f"a dict (keys: {sorted(val)}); the path is too short"
+                )
             return val
         else:
             result = subprocess.run(

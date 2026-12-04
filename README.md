@@ -117,7 +117,7 @@ openshell provider profile import -f provider-profiles/<profile>.yaml
 All providers are provisioned from a single descriptor (`hack/providers.yaml`) via
 `make providers`. See `docs/hypershell-providers.md` for the manual runbook.
 
-Currently there are four profiles:
+Currently there are five profiles:
 
 * **`google-vertex-ai.yaml`** — Google Vertex AI inference for Claude Code. Based on the stock
     `google-vertex-ai` profile with two edits: `binaries` set to `[/usr/bin/curl, /usr/bin/claude]`
@@ -149,6 +149,15 @@ Currently there are four profiles:
     why the read/write split is enforced entirely by this profile's allow-list rather than by
     PagerDuty itself.
 
+* **`ocm.yaml`** — OpenShift Cluster Manager API + Backplane API for SRE read operations (plan
+    0027). Read-only access to OCM cluster/account APIs with explicit denies for
+    credential-bearing GETs (admin kubeconfigs, pull secrets, registry tokens). Through backplane:
+    kube-API proxy reads (`oc get`, `oc describe`, `oc logs`) with denies for exec, attach,
+    port-forward, `/proxy`, Secrets, cloud credentials, and all DELETEs. Gateway-refreshed credential
+    (same model as PagerDuty). `ocm-backplane` CLI is not used; cluster access is built directly
+    against the backplane proxy. See `provider-profiles/ocm.yaml` and
+    `docs/hypershell-providers.md` for provisioning steps.
+
 * **`openshell.yaml`** — Self-service sandbox creation for sandboxed agents. Lets a sandboxed agent
     mint its own gateway token via OIDC `client_credentials` and create child sandboxes. The OIDC
     client secret is bound only to the Keycloak token endpoint; the gateway control-plane is L4
@@ -156,13 +165,13 @@ Currently there are four profiles:
 
 ### Data-driven provider provisioning
 
-All five credentialed providers are described in `hack/providers.yaml` — a single
+All six credentialed providers are described in `hack/providers.yaml` — a single
 descriptor with Vault field coordinates, credential shapes, and refresh strategies. Provisioning is
 a one-command operation:
 
 ```bash
 # Prerequisites: VAULT_ADDR set, valid Vault session, openshell + openshellctl on PATH
-make providers              # provision all five providers
+make providers              # provision all six providers
 make provider PROVIDER=rosa-agent-github  # provision one
 make providers-dry-run      # preview commands without executing
 make check-providers        # validate the descriptor (also wired into make lint)
@@ -256,7 +265,7 @@ a `jira` curl helper — staying within the reads/comment/remotelink operations 
 Hypershell Provider config:
 
 ```bash
-export JIRA_API_TOKEN=$(vault kv get -mount=osd-sre -field="jira-token" rosa-agent)
+export JIRA_API_TOKEN=$(vault kv get -mount=osd-sre -format=json rosa-agent | jq -r '.data.data.jira.token')
 openshell provider create --name "rosa-agent-jira" \
   --type atlassian-jira \
   --credential JIRA_API_TOKEN

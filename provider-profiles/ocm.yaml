@@ -1,0 +1,284 @@
+# Credentialed provider profile: OpenShift Cluster Manager (OCM) API + Backplane API.
+#
+# Plan 0027, revision 2.
+#
+# Scope:
+#   Read  -- everything under GET /api/** on the OCM API gateway, minus the
+#           endpoints that hand back cluster or registry credentials (denied).
+#           Through backplane: GET on the cluster kube-API proxy.
+#   Write -- none in v1, apart from three self-review POSTs `oc` uses to
+#           answer "who am I / can I". Candidate writes are listed, commented
+#           out, next to the rules they would join. Every one of them is
+#           either customer-visible or changes cluster state, so each needs a
+#           named consumer before it is enabled.
+#   Not included: backplane login, cloud credentials/console, remediations,
+#   trusted actions, managed scripts, exec/attach/port-forward, Secret reads,
+#   and every OCM write.
+#
+# Credential model: the gateway mints the OCM access token and the sandbox
+# only ever holds an opaque placeholder (same model as pagerduty.yaml and
+# google-vertex-ai.yaml). sso.redhat.com is therefore NOT an endpoint here --
+# the sandbox never talks to it. Two alternative credentials, mirroring the
+# two in google-vertex-ai.yaml; a provider configures exactly one:
+#
+#   OCM_TOKEN       service account (sso.redhat.com client_credentials).
+#                   The shared rosa-agent-ocm provider uses this.
+#   OCM_USER_TOKEN  an SRE's own identity (refresh-token grant, public
+#                   client `ocm-cli`). For personal providers only.
+#
+# Because the token is a placeholder and not a JWT, the clients must be told
+# to send it as-is:
+#   curl          -H "Authorization: Bearer $OCM_TOKEN"
+#   ocm >= 1.0.17 opaque-token mode (`ocm config set opaque_token true`);
+#                 `ocm login` is not used
+#   oc            kubeconfig built directly, no `ocm backplane login`:
+#                   server = $BACKPLANE_API_URL/backplane/cluster/<cluster-id>
+#                   user token = the placeholder
+#                 BACKPLANE_API_URL is a plain sandbox env var.
+# The ocm-backplane CLI is not used and is not in `binaries`: stock v1.1.0
+# sends an empty token in opaque mode. Add it back only with a release that
+# reads the opaque token.
+#
+# Elevation cannot be blocked here. `oc --as backplane-cluster-admin`
+# (what `ocm backplane elevate` does) is an impersonation HEADER on the same
+# paths, and REST rules match method, path and query only. Whether this
+# identity may elevate is decided by backplane, server-side. Do not grant the
+# service account elevation.
+#
+# Import:
+#   openshell -g <gateway> profile lint   --file provider-profiles/ocm.yaml
+#   openshell -g <gateway> profile import --file provider-profiles/ocm.yaml --global
+#
+# Shared provider (service account; three steps, like rosa-agent-vertex):
+#   openshell -g <gateway> provider create --name rosa-agent-ocm \
+#       --type ocm --global-profile --credential OCM_TOKEN=placeholder
+#   OCM_SA_SECRET="$(vault kv get -mount=osd-sre -format=json rosa-agent | jq -r '.data.data.ocm."client-secret"')" \
+#     openshell -g <gateway> provider refresh configure rosa-agent-ocm \
+#       --credential-key OCM_TOKEN --strategy oauth2-client-credentials \
+#       --material client_id="$(vault kv get -mount=osd-sre -format=json rosa-agent | jq -r '.data.data.ocm."client-id"')" \
+#       --secret-material-env client_secret=OCM_SA_SECRET
+#   openshell -g <gateway> provider refresh rotate rosa-agent-ocm \
+#       --credential-key OCM_TOKEN
+#
+# Personal provider (an SRE acting as themselves). Use a throwaway OCM config
+# so the gateway and your laptop never share one refresh token:
+#   export OCM_CONFIG="$(mktemp)"; ocm login --use-auth-code
+#   OCM_RT="$(ocm token --refresh)" \
+#     openshell -g <gateway> provider refresh configure <your-provider> \
+#       --credential-key OCM_USER_TOKEN --strategy oauth2-refresh-token \
+#       --material client_id=ocm-cli --secret-material-env refresh_token=OCM_RT
+#   (after `provider create ... --credential OCM_USER_TOKEN=placeholder`, and
+#   followed by `provider refresh rotate`). rm "$OCM_CONFIG" afterwards.
+#
+# Open items (plan 0027):
+#   1. Backplane hostnames: get the BACKPLANE_API_URL values from the
+#      backplane owners and confirm they may appear in this public repository.
+#   2. Reachability: SRE laptops reach backplane through a proxy. Prove a
+#      gateway cluster can reach it directly before creating the provider.
+#   3. What role the service account gets on a cluster, and that it cannot
+#      elevate.
+
+id: ocm
+display_name: OCM and Backplane
+description: OpenShift Cluster Manager API and Backplane API for SRE read operations (ocm, oc, curl)
+# "infrastructure" is not a ProviderProfileCategory enum value (v0.1.5); use "other"
+category: other
+credentials:
+  - name: service_account_token
+    description: OCM access token minted by the gateway from an sso.redhat.com service account (client_credentials)
+    env_vars: [OCM_TOKEN]
+    required: false
+    auth_style: bearer
+    header_name: authorization
+    refresh:
+      strategy: oauth2_client_credentials
+      token_url: https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token
+      scopes: [openid]
+      refresh_before_seconds: 300
+      material:
+        - name: client_id
+          description: sso.redhat.com service account client ID
+          required: true
+          secret: false
+        - name: client_secret
+          description: sso.redhat.com service account client secret
+          required: true
+          secret: true
+  - name: user_token
+    description: OCM access token minted by the gateway from an SRE's own refresh token (public client ocm-cli)
+    env_vars: [OCM_USER_TOKEN]
+    required: false
+    auth_style: bearer
+    header_name: authorization
+    refresh:
+      strategy: oauth2_refresh_token
+      token_url: https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/token
+      scopes: [openid]
+      refresh_before_seconds: 300
+      material:
+        - name: client_id
+          description: OAuth client the refresh token was issued to (ocm-cli for --use-auth-code / --use-device-code logins)
+          required: true
+          secret: false
+        - name: refresh_token
+          description: Refresh token from `ocm token --refresh`
+          required: true
+          secret: true
+discovery:
+  credentials: [service_account_token, user_token]
+endpoints:
+  # OCM API gateway (production).
+  - host: api.openshift.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    deny_rules:
+      # These GETs return live credentials, so "read-only" is not safe for them.
+      # Cluster admin kubeconfig and password:
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/credentials" }
+      # HCP break-glass kubeconfigs:
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/break_glass_credentials" }
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/break_glass_credentials/**" }
+      # Pull secret and registry tokens:
+      - { method: "*", path: "/api/accounts_mgmt/v1/access_token" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/registry_credentials" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/registry_credentials/**" }
+      # No deletes.
+      - { method: DELETE, path: "/**" }
+    rules:
+      # Reads: ocm list/describe/get/whoami, and curl against any API group.
+      - allow: { method: GET,  path: "/api" }
+      - allow: { method: GET,  path: "/api/**" }
+      - allow: { method: HEAD, path: "/api/**" }
+      # Candidate writes -- OFF. Each is customer-visible; enable one at a
+      # time, with a comment naming the skill or job that needs it.
+      #   Send a service log:
+      # - allow: { method: POST,   path: "/api/service_logs/v1/cluster_logs" }
+      #   Put a cluster into limited support / take it out:
+      # - allow: { method: POST,   path: "/api/clusters_mgmt/v1/clusters/*/limited_support_reasons" }
+      # - allow: { method: DELETE, path: "/api/clusters_mgmt/v1/clusters/*/limited_support_reasons/*" }
+      #   Open an access request:
+      # - allow: { method: POST,   path: "/api/access_transparency/v1/access_requests" }
+  # OCM API gateway (stage).
+  - host: api.stage.openshift.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    deny_rules:
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/credentials" }
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/break_glass_credentials" }
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/break_glass_credentials/**" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/access_token" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/registry_credentials" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/registry_credentials/**" }
+      - { method: DELETE, path: "/**" }
+    rules:
+      - allow: { method: GET,  path: "/api" }
+      - allow: { method: GET,  path: "/api/**" }
+      - allow: { method: HEAD, path: "/api/**" }
+  # OCM API gateway (integration).
+  - host: api.integration.openshift.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    deny_rules:
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/credentials" }
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/break_glass_credentials" }
+      - { method: "*", path: "/api/clusters_mgmt/v1/clusters/*/break_glass_credentials/**" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/access_token" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/registry_credentials" }
+      - { method: "*", path: "/api/accounts_mgmt/v1/registry_credentials/**" }
+      - { method: DELETE, path: "/**" }
+    rules:
+      - allow: { method: GET,  path: "/api" }
+      - allow: { method: GET,  path: "/api/**" }
+      - allow: { method: HEAD, path: "/api/**" }
+  # Backplane API (production). UNVERIFIED host -- see open item 1.
+  - host: api.backplane.openshift.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    deny_rules:
+      # Cloud credentials and console URLs are plain GETs that return live
+      # AWS/GCP access.
+      - { method: "*", path: "/backplane/cloud/**" }
+      # exec, attach, port-forward and /proxy are dangerous GETs.
+      - { method: "*", path: "/backplane/cluster/*/**/exec" }
+      - { method: "*", path: "/backplane/cluster/*/**/attach" }
+      - { method: "*", path: "/backplane/cluster/*/**/portforward" }
+      - { method: "*", path: "/backplane/cluster/*/**/proxy" }
+      - { method: "*", path: "/backplane/cluster/*/**/proxy/**" }
+      # Secrets, cluster-wide and namespaced.
+      - { method: "*", path: "/backplane/cluster/*/api/v1/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/secrets/**" }
+      # ImageStream secrets subresource (GET returns pull secrets).
+      - { method: "*", path: "/backplane/cluster/*/apis/image.openshift.io/v1/namespaces/*/imagestreams/*/secrets" }
+      # ServiceAccount token creation (POST creates a bound token).
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/serviceaccounts/*/token" }
+      # No deletes through the kube proxy.
+      - { method: DELETE, path: "/backplane/cluster/**" }
+    rules:
+      # Kube API through the proxy: oc get / describe / logs / adm inspect.
+      - allow: { method: GET,  path: "/backplane/cluster/*/**" }
+      - allow: { method: HEAD, path: "/backplane/cluster/*/**" }
+      # Read-like POSTs: `oc auth can-i`, `oc auth whoami`.
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authorization.k8s.io/v1/selfsubjectrulesreviews" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authentication.k8s.io/v1/selfsubjectreviews" }
+  # Backplane API (stage). UNVERIFIED host -- see open item 1.
+  - host: api.stage.backplane.openshift.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    deny_rules:
+      - { method: "*", path: "/backplane/cloud/**" }
+      - { method: "*", path: "/backplane/cluster/*/**/exec" }
+      - { method: "*", path: "/backplane/cluster/*/**/attach" }
+      - { method: "*", path: "/backplane/cluster/*/**/portforward" }
+      - { method: "*", path: "/backplane/cluster/*/**/proxy" }
+      - { method: "*", path: "/backplane/cluster/*/**/proxy/**" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/secrets/**" }
+      - { method: "*", path: "/backplane/cluster/*/apis/image.openshift.io/v1/namespaces/*/imagestreams/*/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/serviceaccounts/*/token" }
+      - { method: DELETE, path: "/backplane/cluster/**" }
+    rules:
+      - allow: { method: GET,  path: "/backplane/cluster/*/**" }
+      - allow: { method: HEAD, path: "/backplane/cluster/*/**" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authorization.k8s.io/v1/selfsubjectrulesreviews" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authentication.k8s.io/v1/selfsubjectreviews" }
+  # Backplane API (integration). UNVERIFIED host -- see open item 1.
+  - host: api.integration.backplane.openshift.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    deny_rules:
+      - { method: "*", path: "/backplane/cloud/**" }
+      - { method: "*", path: "/backplane/cluster/*/**/exec" }
+      - { method: "*", path: "/backplane/cluster/*/**/attach" }
+      - { method: "*", path: "/backplane/cluster/*/**/portforward" }
+      - { method: "*", path: "/backplane/cluster/*/**/proxy" }
+      - { method: "*", path: "/backplane/cluster/*/**/proxy/**" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/secrets/**" }
+      - { method: "*", path: "/backplane/cluster/*/apis/image.openshift.io/v1/namespaces/*/imagestreams/*/secrets" }
+      - { method: "*", path: "/backplane/cluster/*/api/v1/namespaces/*/serviceaccounts/*/token" }
+      - { method: DELETE, path: "/backplane/cluster/**" }
+    rules:
+      - allow: { method: GET,  path: "/backplane/cluster/*/**" }
+      - allow: { method: HEAD, path: "/backplane/cluster/*/**" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authorization.k8s.io/v1/selfsubjectrulesreviews" }
+      - allow: { method: POST, path: "/backplane/cluster/*/apis/authentication.k8s.io/v1/selfsubjectreviews" }
+# Profile-level: this list applies to every endpoint above.
+# claude is deliberately absent: WebFetch cannot send the bearer token, and
+# listing it would only give the model a direct channel to these hosts.
+binaries:
+  - /usr/local/bin/ocm
+  - /usr/local/bin/oc
+  - /usr/bin/curl
+inference_capable: false
