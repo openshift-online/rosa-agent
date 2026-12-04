@@ -23,7 +23,7 @@ import provision_providers as pp
 # ---------------------------------------------------------------------------
 
 def _minimal_descriptor():
-    """Return the canonical 5-provider descriptor as a Python dict."""
+    """Return the canonical 6-provider descriptor as a Python dict."""
     return {
         "vault": {"kv_mount": "osd-sre", "kv_path": "rosa-agent"},
         "providers": [
@@ -34,7 +34,8 @@ def _minimal_descriptor():
                 "global_profile": True,
                 "credentials": [
                     {"key": "OPENSHELL_OIDC_CLIENT_SECRET",
-                     "vault_field": "hypershell-oidc-client-secret"},
+                     "vault_field": "hypershell",
+                     "json_path": ".production.oidc.client-secret"},
                 ],
                 "pin_gateway_token": True,
             },
@@ -44,7 +45,8 @@ def _minimal_descriptor():
                 "profile_file": "provider-profiles/github.yaml",
                 "global_profile": True,
                 "credentials": [
-                    {"key": "GH_TOKEN", "vault_field": "github-token"},
+                    {"key": "GH_TOKEN", "vault_field": "github",
+                     "json_path": ".token"},
                 ],
             },
             {
@@ -53,7 +55,8 @@ def _minimal_descriptor():
                 "profile_file": "provider-profiles/atlassian-jira.yaml",
                 "global_profile": True,
                 "credentials": [
-                    {"key": "JIRA_API_TOKEN", "vault_field": "jira-token"},
+                    {"key": "JIRA_API_TOKEN", "vault_field": "jira",
+                     "json_path": ".token"},
                 ],
             },
             {
@@ -104,6 +107,29 @@ def _minimal_descriptor():
                     "rotate_after_configure": True,
                 },
             },
+            {
+                "name": "rosa-agent-ocm",
+                "profile": "ocm",
+                "profile_file": "provider-profiles/ocm.yaml",
+                "global_profile": True,
+                "credentials": [
+                    {"key": "OCM_TOKEN", "literal": "placeholder"},
+                ],
+                "refresh": {
+                    "strategy": "oauth2-client-credentials",
+                    "credential_key": "OCM_TOKEN",
+                    "material": [
+                        {"key": "client_id",
+                         "vault_field": "ocm",
+                         "json_path": ".client-id"},
+                        {"key": "client_secret",
+                         "vault_field": "ocm",
+                         "json_path": ".client-secret",
+                         "secret": True},
+                    ],
+                    "rotate_after_configure": True,
+                },
+            },
         ],
     }
 
@@ -114,6 +140,7 @@ _PROFILE_NAMES = [
     "provider-profiles/atlassian-jira.yaml",
     "provider-profiles/pagerduty.yaml",
     "provider-profiles/google-vertex-ai.yaml",
+    "provider-profiles/ocm.yaml",
 ]
 
 
@@ -150,7 +177,8 @@ class TestValidateDescriptor(unittest.TestCase):
             "profile": "github",
             "profile_file": "provider-profiles/github.yaml",
             "global_profile": True,
-            "credentials": [{"key": "GH_TOKEN", "vault_field": "github-token"}],
+            "credentials": [{"key": "GH_TOKEN", "vault_field": "github",
+                             "json_path": ".token"}],
         }
         prov.update(overrides)
         return {"vault": {"kv_mount": "osd-sre", "kv_path": "rosa-agent"},
@@ -530,13 +558,14 @@ class TestDryRun(unittest.TestCase):
         self.gateway = "rosa-agent"
 
     def test_dry_run_all_providers(self):
-        """Dry-run produces output for all 5 providers."""
+        """Dry-run produces output for all 6 providers."""
         output = pp.format_dry_run(self.desc, self.gateway)
         self.assertIn("rosa-agent-openshell", output)
         self.assertIn("rosa-agent-github", output)
         self.assertIn("rosa-agent-jira", output)
         self.assertIn("rosa-agent-pagerduty", output)
         self.assertIn("rosa-agent-vertex", output)
+        self.assertIn("rosa-agent-ocm", output)
 
     def test_dry_run_secrets_as_envvar(self):
         """Secrets appear as $ENVVAR_NAME, not as actual values."""
@@ -769,7 +798,7 @@ class TestProvisionProvider(unittest.TestCase):
         prov = _provider_by_name(self.desc, "rosa-agent-github")
         self.runner.responses["profile export"] = Exception("provider profile 'unknown' not found")
         self.runner.responses["provider get"] = _not_found_then_ok
-        self.vault_reader.values["osd-sre/rosa-agent/github-token"] = "fake-token-123"
+        self.vault_reader.values["osd-sre/rosa-agent/github"] = {"token": "fake-token-123"}
 
         result = pp.provision_one_provider(
             prov, self.vault, self.gateway,
@@ -927,7 +956,7 @@ class TestProvisionProvider(unittest.TestCase):
             runner=self.runner, vault_reader=self.vault_reader,
             config_dir=self._tmpdir,
         )
-        self.assertEqual(len(results), 5)
+        self.assertEqual(len(results), 6)
 
     def test_only_selection(self):
         """--only provisions a single provider."""
@@ -1128,6 +1157,37 @@ class TestNotFoundPattern(unittest.TestCase):
 
     def test_matches_provider_profile_quoted(self):
         self.assertTrue(pp._is_not_found("provider profile 'github' not found"))
+
+
+class TestDefaultVaultReaderTypeCheck(unittest.TestCase):
+    """DefaultVaultReader.read raises ValueError when json_path resolves to dict."""
+
+    def test_short_json_path_raises(self):
+        import json
+        from unittest.mock import patch, MagicMock
+        fake_output = json.dumps({
+            "data": {"data": {"ocm": {"client-id": "id-123", "client-secret": "s"}}}
+        })
+        mock_result = MagicMock()
+        mock_result.stdout = fake_output
+        with patch("subprocess.run", return_value=mock_result):
+            reader = pp.DefaultVaultReader()
+            with self.assertRaises(ValueError) as ctx:
+                reader.read("osd-sre", "rosa-agent", "ocm", json_path=".")
+            self.assertIn("too short", str(ctx.exception))
+
+    def test_correct_json_path_returns_string(self):
+        import json
+        from unittest.mock import patch, MagicMock
+        fake_output = json.dumps({
+            "data": {"data": {"ocm": {"client-id": "id-123"}}}
+        })
+        mock_result = MagicMock()
+        mock_result.stdout = fake_output
+        with patch("subprocess.run", return_value=mock_result):
+            reader = pp.DefaultVaultReader()
+            val = reader.read("osd-sre", "rosa-agent", "ocm", json_path=".client-id")
+            self.assertEqual(val, "id-123")
 
 
 if __name__ == "__main__":

@@ -511,6 +511,7 @@ intuition across. For `graphql`, `read-write` is `query` plus `mutation`; for
 | `rosa-agent-github` | `github` | Classic PAT from Vault (fine-grained pending org approval) |
 | `rosa-agent-jira` | `atlassian-jira` | API token from Vault |
 | `rosa-agent-pagerduty` | `pagerduty` | API token from Vault; rotated via refresh strategy |
+| `rosa-agent-ocm` | `ocm` | SSO service-account client credentials from Vault; rotated via refresh strategy (plan 0027) |
 
 ### Capability providers (credential-less; one per gateway)
 
@@ -535,6 +536,56 @@ for `go-modules` and the S3 bucket for `image-inspect`). Confirm each from a
 live redirect trace before attaching those providers to production sandboxes.
 See the comments in `provider-profiles/go-modules.yaml` and
 `provider-profiles/image-inspect.yaml`.
+
+### `rosa-agent-ocm` (plan 0027)
+
+The OCM provider uses a gateway-refreshed credential. The gateway holds the
+SSO service-account client ID and secret and exchanges them for an OCM access
+token, refreshing it before expiry. The sandbox only ever sees an opaque
+placeholder. Backplane accepts the OCM token as a bearer.
+
+**Service-account provisioning (automated):**
+
+The service-account provider is declared in `hack/providers.yaml` and
+provisioned alongside the other providers:
+
+```sh
+make provider PROVIDER=rosa-agent-ocm   # provision just this one
+make providers                           # or provision all providers
+```
+
+This creates the provider, configures the OAuth2 client-credentials refresh
+strategy using the `ocm.client-id` and `ocm.client-secret` fields from
+the nested `ocm` object in Vault, and performs the first token rotation.
+See `hack/providers.yaml` for the full descriptor.
+
+**Personal SRE identity (manual):**
+
+An SRE who needs their own identity instead of the service account creates a
+separate provider with `OCM_USER_TOKEN`:
+
+```sh
+openshell -g <registration> provider create --name rosa-agent-ocm-personal \
+    --type ocm --global-profile --credential OCM_USER_TOKEN=placeholder
+```
+
+Then configure a refresh strategy for the SRE's personal SSO refresh token,
+or inject a short-lived token directly. The profile accepts either
+`OCM_TOKEN` or `OCM_USER_TOKEN` (`required: false` on both) — the provider
+configures whichever one it injects.
+
+**Sandbox creation with OCM attached:**
+
+```sh
+openshell -g <registration> sandbox create \
+  --name ocm-test \
+  --from <agent-image> \
+  --provider rosa-agent-ocm \
+  --env BACKPLANE_API_URL=https://api.backplane.openshift.com \
+  --env OCM_API_URL=https://api.openshift.com \
+  --no-auto-providers \
+  -- bash
+```
 
 ### `anthropic_api` — not restored (plan 0014)
 

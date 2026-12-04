@@ -142,7 +142,25 @@ OPENSHELL_VAULT_KV_MOUNT  ?= osd-sre
 OPENSHELL_VAULT_KV_PATH   ?= rosa-agent
 OPENSHELL_VAULT_FIELD_PREFIX ?= hypershell
 
-# Provision all five providers. openshell-gateway handles Vault login,
+# Derive the nested vault tier from the field prefix so both openshellctl
+# (which uses the prefix) and vault JSON reads (which need the tier) stay
+# in sync from a single source of truth. Left empty for unknown prefixes so
+# that unrelated targets (make test, make lint) are not blocked.
+ifeq ($(OPENSHELL_VAULT_FIELD_PREFIX),hypershell)
+  OPENSHELL_VAULT_TIER := production
+else ifeq ($(OPENSHELL_VAULT_FIELD_PREFIX),hypershell-staging)
+  OPENSHELL_VAULT_TIER := staging
+else ifeq ($(OPENSHELL_VAULT_FIELD_PREFIX),hypershell-integration)
+  OPENSHELL_VAULT_TIER := integration
+else
+  OPENSHELL_VAULT_TIER :=
+endif
+
+define require-vault-tier
+$(if $(OPENSHELL_VAULT_TIER),,$(error Unknown OPENSHELL_VAULT_FIELD_PREFIX: $(OPENSHELL_VAULT_FIELD_PREFIX). Must be hypershell, hypershell-staging, or hypershell-integration))
+endef
+
+# Provision all six providers. openshell-gateway handles Vault login,
 # gateway registration, and token refresh --write so both CLIs can auth.
 providers: openshell-gateway
 	python3 hack/provision_providers.py \
@@ -186,17 +204,23 @@ openshell-vault-login:
 # avoid OPENSHELL_OIDC_CLIENT_SECRET being interpreted as openshellctl's own
 # auth credential (vaultauth.go:171 / pkg/auth/resolve.go:72).
 openshell-gateway: openshell-vault-login
+	$(call require-vault-tier)
 	@command -v openshellctl >/dev/null 2>&1 || { echo "ERROR: openshellctl not found on PATH"; exit 1; }
 	@command -v openshell   >/dev/null 2>&1 || { echo "ERROR: openshell not found on PATH (Rust CLI required for profile import)"; exit 1; }
-	openshellctl gateway list --output json 2>/dev/null \
+	@if openshellctl gateway list --output json 2>/dev/null \
 	  | python3 -c 'import json,sys; gws=json.load(sys.stdin); gws=gws if isinstance(gws,list) else gws.get("gateways",gws.get("items",[])); sys.exit(0 if any(g.get("name")=="'"$(OPENSHELL_GATEWAY_NAME)"'" for g in gws) else 1)' \
-	  2>/dev/null || \
-	  openshellctl gateway add \
-	    "$$(vault kv get -mount=$(OPENSHELL_VAULT_KV_MOUNT) -field=$(OPENSHELL_VAULT_FIELD_PREFIX)-gateway-endpoint $(OPENSHELL_VAULT_KV_PATH))" \
+	  2>/dev/null; then \
+	  echo "Gateway $(OPENSHELL_GATEWAY_NAME) already registered"; \
+	else \
+	  ep="$$(vault kv get -mount=$(OPENSHELL_VAULT_KV_MOUNT) -format=json $(OPENSHELL_VAULT_KV_PATH) \
+	    | jq -er '.data.data.hypershell."$(OPENSHELL_VAULT_TIER)"."gateway-endpoint"')" \
+	    || { echo "ERROR: gateway-endpoint not found for tier $(OPENSHELL_VAULT_TIER)"; exit 1; }; \
+	  openshellctl gateway add "$$ep" \
 	    --name $(OPENSHELL_GATEWAY_NAME) \
 	    --vault-kv-mount $(OPENSHELL_VAULT_KV_MOUNT) \
 	    --vault-kv-path $(OPENSHELL_VAULT_KV_PATH) \
-	    --vault-field-prefix $(OPENSHELL_VAULT_FIELD_PREFIX)
+	    --vault-field-prefix $(OPENSHELL_VAULT_FIELD_PREFIX); \
+	fi
 	openshellctl -g $(OPENSHELL_GATEWAY_NAME) token refresh --write --no-browser
 
 # ---------------------------------------------------------------------------

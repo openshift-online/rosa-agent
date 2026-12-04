@@ -19,11 +19,17 @@ spec:
     # - name: ro-konflux
     # Opt-in: attach separately when needed for registry inspection.
     # - name: ro-image_inspect
+    # Opt-in: attach separately when needed for OCM + Backplane cluster access.
+    # Requires BACKPLANE_API_URL in env below.
+    # - name: rosa-agent-ocm
     # Staged: enable once gitlab.cee.redhat.com is reachable and provider is created.
     # - name: rosa-agent-gitlab
   env:
     JIRA_EMAIL: sd-sre-platform+rosa-agent@redhat.com
     JIRA_BASE_URL: https://redhat.atlassian.net
+    # Set when rosa-agent-ocm is attached:
+    # BACKPLANE_API_URL: https://api.backplane.openshift.com
+    # OCM_API_URL: https://api.openshift.com
   sessionOpts:
     noKeep: true
   tty: true
