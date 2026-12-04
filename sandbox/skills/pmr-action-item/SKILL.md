@@ -75,6 +75,7 @@ across tickets in the same repo.
 ### Step E5: Final summary
 
 After all tickets are processed, print:
+
 - Total tickets found
 - Tickets that resulted in a PR (with URLs)
 - Tickets that hit a blocker (with keys and reasons)
