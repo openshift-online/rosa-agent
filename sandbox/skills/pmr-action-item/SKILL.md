@@ -273,6 +273,7 @@ identified during implementation that weren't visible at proposal time.
 **Identifying manual items in the proposal:**
 
 Scan the proposal comment (from Step 2) for items that:
+
 - Are explicitly noted as "operational task", "fleet audit", "fleet-wide", or "cannot be represented as a code PR"
 - Require `ocm backplane`, direct cluster access, or permissions rosa-agent doesn't have
 - Are listed in a "Scope notes" or "Limitations" section as excluded from automation

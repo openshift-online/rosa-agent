@@ -679,6 +679,7 @@ After tagging the ticket (Step 8), scan the full proposal text for items that we
 **When to create a manual ticket:**
 
 Trigger on any item in the proposal that:
+
 - Is described as an "operational task", "fleet audit", or "fleet-wide" check
 - Is explicitly noted as "cannot be represented as a code PR"
 - Requires direct cluster access, ocm backplane, or elevated permissions rosa-agent does not have
@@ -686,6 +687,7 @@ Trigger on any item in the proposal that:
 - Is listed in a "Scope notes", "Limitations", or "Excluded" section as out-of-scope for automation
 
 **Do not create a manual ticket for:**
+
 - Work that IS in the code proposal (even if it's hard)
 - Things that are simply "future work" with no specific action required now
 - Vague follow-up items without a concrete, actionable task
@@ -745,7 +747,7 @@ jira -H "Content-Type: application/json" \
   }"
 ```
 
-2. Post an ADF `@mention` comment on the **parent ticket** naming the new child ticket, so the reporter and any watchers know about it:
+1. Post an ADF `@mention` comment on the **parent ticket** naming the new child ticket, so the reporter and any watchers know about it:
 
 ```shell
 # ADF @mention of reporter on the parent ticket
