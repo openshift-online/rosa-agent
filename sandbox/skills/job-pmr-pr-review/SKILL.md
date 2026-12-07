@@ -1,6 +1,6 @@
 ---
 name: job-pmr-pr-review
-description: Scheduled job that scans Jira for PMR action-item tickets labeled pmr-pr-pending (PR open, awaiting review) and pmr-pr-changes-requested (revision run needed), checks each linked GitHub PR via REST, and takes tiered action. For pending PRs: no action under 48h; PR comment + Jira status comment at 48h-7 days; CODEOWNERS review request + urgent comment at 7-14 days; failure issue at 14+ days. For stalled revision PRs (pmr-pr-changes-requested with no new commits): same tiers. Detects CHANGES_REQUESTED reviewer state, captures feedback into Jira for context, and swaps pmr-pr-pending to pmr-pr-changes-requested. Enforces a 3-cycle revision limit and sets pmr-ai-blocked on breach. Detects failing CI check runs: retests once first (flaky test guard), then on confirmed failure fetches the log via Prow Deck or GitHub Actions API, captures it into Jira, and sets pmr-pr-ci-failing for pmr-action-item to fix. Closes out tickets when PRs merge. Use when asked to run the PMR PR review job, check for stalled PMR PRs, or when triggered by a cron/scheduled invocation. Trigger keywords - pmr-pr-pending, pmr-pr-changes-requested, pmr-pr-ci-failing, stalled PMR PR, CI failure, PR review nudge, job-pmr-pr-review.
+description: Scheduled job that scans Jira for PMR action-item tickets labeled pmr-pr-pending (PR open, awaiting review) and pmr-pr-changes-requested (revision run needed), checks each linked GitHub PR via REST, and takes tiered action. For pending PRs: no action under 48h; PR comment + Jira status comment at 48h-7 days; CODEOWNERS review request + urgent comment at 7-14 days; failure issue at 14+ days. For stalled revision PRs (pmr-pr-changes-requested with no new commits): same tiers. Validates PR description contains required reviewer context (proposal sub-card, action item, incident evidence). Assigns initial reviewers from CODEOWNERS on new PRs with no reviewer. Detects CHANGES_REQUESTED reviewer state with org-membership trust verification, captures feedback into Jira for context, and swaps pmr-pr-pending to pmr-pr-changes-requested. Enforces a 3-cycle revision limit and sets pmr-ai-blocked on breach. Detects failing CI check runs: retests once first (flaky test guard), then on confirmed failure fetches the log via Prow Deck or GitHub Actions API, captures it into Jira, and sets pmr-pr-ci-failing for pmr-action-item to fix. Closes out tickets when PRs merge and records delivery on the proposal sub-card. Captures close reason and returns proposal sub-card to open state on close-without-merge. Documents gate enforcement per repository. Implements MCS-241 human PR review gate requirements. Use when asked to run the PMR PR review job, check for stalled PMR PRs, or when triggered by a cron/scheduled invocation. Trigger keywords - pmr-pr-pending, pmr-pr-changes-requested, pmr-pr-ci-failing, stalled PMR PR, CI failure, PR review nudge, job-pmr-pr-review, human review gate, MCS-241.
 ---
 
 # Job: nudge reviewers on stalled PMR action-item PRs
@@ -30,6 +30,8 @@ REST-only `gh api` (GraphQL is blocked).
 | `pmr-pr-changes-requested` | Reviewer left feedback; agent must revise | This job |
 | `pmr-pr-ci-failing` | CI confirmed failing after retest; needs code fix | This job |
 | `pmr-pr-merged` | PR merged, work complete | This job |
+| `pmr-pr-closed-no-merge` | PR closed without merging; human triage required | This job |
+| `pmr-pr-incomplete-desc` | PR description missing required reviewer context | This job |
 
 ## 1. Auth setup
 
@@ -71,7 +73,7 @@ jira -H "Content-Type: application/json" \
 If both queries return zero tickets, log totals and stop. This is a normal,
 successful outcome.
 
-## 3. For each ticket, resolve the PR URL
+## 3. For each ticket, resolve the PR URL and proposal sub-card
 
 Fetch remote links on the ticket:
 
@@ -88,11 +90,66 @@ Permitted owners are: `openshift-online`, `openshift`. If the URL's owner is
 not in this list, post a Jira comment noting the unexpected owner and skip the
 ticket — do not modify labels.
 
+While scanning remote links, also capture the **proposal sub-card URL** — a
+Jira link matching `https://redhat.atlassian.net/browse/<KEY>` where the KEY
+is not the action-item ticket itself. Store this as `PROPOSAL_KEY` for use in
+steps 5a and 5b. If no proposal sub-card link is found, set `PROPOSAL_KEY=""`
+and continue; absence is not an error at this stage.
+
 If no PR URL is found:
 
 - Post a Jira comment: "job-pmr-pr-review could not find a linked GitHub PR
   on this ticket. Manual triage required."
 - Skip to the next ticket. Do not modify labels — a human needs to investigate.
+
+## 3.5. Validate PR description content (MCS-241)
+
+After resolving the PR URL, fetch the PR body and verify it contains the
+required context for a human reviewer.
+
+```shell
+gh api repos/<owner>/<repo>/pulls/<pr-number> --jq '.body'
+```
+
+Check that the PR body contains **all three** of:
+
+1. A link to the **approved proposal sub-card** (a `redhat.atlassian.net/browse/`
+   URL — the sub-card, not the action-item ticket itself).
+2. A link to the **parent PMR action item** Jira ticket (a
+   `redhat.atlassian.net/browse/<KEY>` URL for this ticket or its parent epic).
+3. A reference to **incident evidence** (a URL containing `pagerduty.com`,
+   `grafana`, `splunk`, `kibana`, `datadog`, `prometheus`, or the words
+   "incident", "alert", or "PMR").
+
+If any are missing, do the following **once** (check for a prior
+`🤖 PMR PR incomplete description` comment by `rosa-agent` on the PR — skip
+if already posted):
+
+```shell
+# Post PR comment listing missing items
+gh api repos/<owner>/<repo>/issues/<pr-number>/comments \
+  -f body="This PR was opened by the rosa-agent PMR automation. The following required content appears to be missing from the PR description:
+
+$(list each missing item)
+
+A reviewer should be able to judge this change using only the PR description plus linked resources. Please update the description before review.
+
+🤖 PMR PR incomplete description — job-pmr-pr-review"
+```
+
+Also post an ADF Jira comment recording the missing content and add label
+`pmr-pr-incomplete-desc`:
+
+```shell
+jira -H "Content-Type: application/json" \
+  -X PUT "$JB/rest/api/3/issue/<KEY>" \
+  -d '{"update":{"labels":[{"add":"pmr-pr-incomplete-desc"}]}}'
+```
+
+**Do not block further processing** — validation runs alongside nudge logic,
+not instead of it. If all three are present, remove `pmr-pr-incomplete-desc`
+if it exists (it may have been set on a prior run before the description was
+updated).
 
 ## 4. Check PR state via GitHub REST
 
@@ -132,6 +189,15 @@ gh api "repos/<owner>/<repo>/pulls/<pr-number>/commits" \
   --jq '[.[] | {sha: .sha[:8], date: .commit.author.date}]'
 ```
 
+Also fetch the list of **currently requested reviewers** — used in step 4b to
+detect PRs with no reviewer assigned:
+
+```shell
+gh api repos/<owner>/<repo>/pulls/<pr-number> \
+  --jq '{requested_reviewers: [.requested_reviewers[].login],
+         requested_teams: [.requested_teams[].slug]}'
+```
+
 Also fetch check runs for the PR's head SHA — used in step 5f to detect CI
 failures:
 
@@ -143,6 +209,52 @@ gh api "repos/<owner>/<repo>/commits/<head_sha>/check-runs?per_page=100" \
 A check run is a **confirmed failure** if `conclusion` is `"failure"` or
 `"error"` and `status` is `"completed"`. Ignore check runs that are still
 `in_progress` or `queued`.
+
+## 4b. Reviewer assignment (MCS-241)
+
+Applies to tickets from **Query A** (`pmr-pr-pending`) where the PR is open
+and has **no requested reviewers and no reviews yet** (both
+`requested_reviewers` and `requested_teams` are empty, and the reviews list
+from step 4 is empty).
+
+This runs once per PR. Check for a prior `🤖 PMR reviewer assigned` comment
+by `rosa-agent` on the PR — skip if already posted.
+
+Fetch and parse CODEOWNERS for the repo:
+
+```shell
+gh api repos/<owner>/<repo>/contents/CODEOWNERS \
+  | python3 -c "import sys,json,base64; print(base64.b64decode(json.load(sys.stdin)['content']).decode())"
+```
+
+Parse all individual GitHub logins from the catch-all (`*`) and any
+path-specific lines matching the files changed in this PR:
+
+```shell
+gh api repos/<owner>/<repo>/pulls/<pr-number>/files --jq '[.[].filename]'
+```
+
+Filter out team slugs (contain `/`) — only request individual logins, as
+team review requests require org admin. Deduplicate. If the list is empty
+(no CODEOWNERS or no parseable logins), skip assignment and log the reason.
+
+Request review from the resolved logins:
+
+```shell
+gh api repos/<owner>/<repo>/pulls/<pr-number>/requested_reviewers \
+  -X POST -f "reviewers[]=<login>"
+```
+
+If the request succeeds, post a Jira status comment and a brief PR comment:
+
+```shell
+gh api repos/<owner>/<repo>/issues/<pr-number>/comments \
+  -f body="Reviewer(s) assigned from CODEOWNERS: <logins>.
+
+🤖 PMR reviewer assigned — job-pmr-pr-review"
+```
+
+If the request returns non-200, log the reason and skip — do not retry.
 
 ## 5. Branch on PR state
 
@@ -172,22 +284,98 @@ When `merged == true`:
 3. Post an ADF Jira comment: "PR merged: `<PR title>` (`<PR URL>`). Ticket
    is now complete. 🤖 job-pmr-pr-review"
 
-4. Skip all other logic for this ticket.
+4. **Record delivery on the proposal sub-card** (MCS-241). If `PROPOSAL_KEY`
+   was resolved in step 3, post an ADF comment on that sub-card:
 
-### 5b. Closed without merge
+   ```shell
+   jira -H "Content-Type: application/json" \
+     -X POST "$JB/rest/api/3/issue/<PROPOSAL_KEY>/comment" \
+     -d '{"body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Delivery recorded: PR <PR URL> merged. Action item <KEY> is complete. Note: merge records delivery only — effectiveness is tracked separately via PMR program review. 🤖 job-pmr-pr-review"}]}]}}'
+   ```
+
+   If `PROPOSAL_KEY` is empty, skip this step silently — the merge comment on
+   the action-item ticket is sufficient.
+
+5. Skip all other logic for this ticket.
+
+### 5b. Closed without merge (MCS-241)
 
 When `state == "closed"` and `merged == false`:
 
-1. Remove `pmr-pr-pending` or `pmr-pr-changes-requested` from the ticket.
-2. Post an ADF Jira comment explaining the PR was closed unmerged and that
-   manual triage is needed to decide whether to re-implement or close the
-   ticket.
-3. Skip nudge logic.
+1. **Capture the close reason.** Fetch the last 5 PR comments to find the
+   most recent human comment (exclude `rosa-agent` bot comments) — this is
+   the most likely reason for the close:
+
+   ```shell
+   gh api "repos/<owner>/<repo>/issues/<pr-number>/comments?per_page=20" \
+     --jq '[.[] | select(.user.login != "rosa-agent")] | last | {user: .user.login, body, created_at}'
+   ```
+
+   Truncate the body to 500 characters for the Jira comment.
+
+2. Remove `pmr-pr-pending` or `pmr-pr-changes-requested` from the ticket.
+   Add label `pmr-pr-closed-no-merge`:
+
+   ```shell
+   jira -H "Content-Type: application/json" \
+     -X PUT "$JB/rest/api/3/issue/<KEY>" \
+     -d '{"update":{"labels":[{"remove":"pmr-pr-pending"},{"remove":"pmr-pr-changes-requested"},{"add":"pmr-pr-closed-no-merge"}]}}'
+   ```
+
+3. Post an ADF Jira comment recording the reason and required follow-up:
+   "PR `<URL>` closed without merging. Last human comment by `<login>`
+   at `<timestamp>`: `<body excerpt>`. Manual triage required: decide whether
+   to re-implement (re-queue the action item), close the ticket as won't-fix,
+   or escalate. 🤖 job-pmr-pr-review"
+
+4. **Return the proposal sub-card to a defined state** (MCS-241). If
+   `PROPOSAL_KEY` is set, post a Jira comment on the sub-card:
+   "Associated PR `<URL>` was closed without merging. Reason (last human
+   comment): `<excerpt>`. Proposal sub-card returned to open — human triage
+   required. 🤖 job-pmr-pr-review"
+
+   If the sub-card is in a Done status, do not transition it — only comment.
+   The human reviewer decides the next state.
+
+5. Skip nudge logic.
 
 ### 5c. Open with active CHANGES_REQUESTED (from pending query only)
 
 Applies only to tickets from **Query A** (`pmr-pr-pending`) where any
 reviewer's most-recent review state is `CHANGES_REQUESTED`.
+
+**Reviewer trust check (MCS-241 / MCS-242).** Before acting on
+CHANGES_REQUESTED, verify that the reviewer is a trusted human — not a bot
+or unrecognized actor. For each reviewer with CHANGES_REQUESTED:
+
+```shell
+gh api users/<login> --jq '{login, type}'
+```
+
+Skip any reviewer where `type` is `"Bot"`. For human reviewers, also check
+org membership to filter out external contributors:
+
+```shell
+gh api orgs/openshift-online/members/<login> -i 2>/dev/null | head -1
+# Returns 204 if member, 404 if not, 302 if requester lacks membership
+```
+
+A reviewer is **trusted** if they are a human (`type == "User"`) AND either:
+
+- Are a member of `openshift-online` org (HTTP 204), OR
+- Their login appears in the repo's CODEOWNERS file.
+
+If **none** of the CHANGES_REQUESTED reviewers are trusted (all bots or
+external actors), do not process CHANGES_REQUESTED for this ticket on this
+run. Post a Jira comment: "CHANGES_REQUESTED detected but reviewer(s) `<logins>`
+could not be verified as trusted org members. Skipping automated revision
+pending MCS-242 trust model. Human review of reviewer identity required.
+🤖 job-pmr-pr-review"
+
+If the org membership check returns a non-200/204/404 HTTP code (e.g., 302
+or 403, meaning the token lacks org-read scope), treat the reviewer as
+trusted by default and proceed — log a note that trust verification was
+skipped due to insufficient scope.
 
 **Before acting**, check for a recent bot comment with sentinel
 `🤖 PMR PR changes-requested` posted within the last 24 hours — skip if
@@ -501,11 +689,14 @@ job-pmr-pr-review summary:
   Merged (closed):                    K
   Closed no-merge:                    J
   Changes-requested flagged:          X
+  Changes-req trust check failed:     T
   Revision limit hit (blocked):       L
   Revision stalled — nudged:          Y
   CI retest triggered:                C
   CI failure confirmed (fix queued):  F
   CI was flaky (resolved):            G
+  Reviewers assigned (4b):            A
+  Incomplete desc flagged (3.5):      I
   Tier 0 (too new):                   P
   Tier 1 nudged:                      Q
   Tier 2 escalated:                   R
@@ -513,6 +704,32 @@ job-pmr-pr-review summary:
   Deduped (skipped):                  D
   Errors:                             E
 ```
+
+## 8. Gate enforcement documentation (MCS-241)
+
+This job enforces the **review gate in pipeline logic** by never merging
+or approving PRs and by routing all outcomes back to Jira. The complementary
+**branch protection gate** (making the GitHub merge button itself non-clickable
+without approval) is per-repository and must be configured separately.
+
+Current enforcement status per repository (update this table as branch
+protection is added):
+
+| Repository | Branch protection rule | Requires approval | Configured? |
+|---|---|---|---|
+| `openshift-online/rosa-agent` | `main` | 1 human approval | To be verified — see MCS-208 |
+| `openshift/rosa-cli` | `main` | Inherited org default | To be verified — see MCS-208 |
+
+**rosa-agent cannot approve or merge its own PR** because:
+
+- GitHub does not allow a PR author to approve their own PR (enforced by platform).
+- This job's guardrails explicitly prohibit merge/approve actions.
+- Branch protection `dismiss_stale_reviews` and `require_code_owner_reviews`
+  settings, once configured per MCS-208, provide a second enforcement layer.
+
+If you discover a repository where branch protection is absent or misconfigured,
+file a GitHub Issue against `openshift-online/rosa-agent` documenting the gap
+and reference MCS-208.
 
 ## On any failure
 
@@ -538,6 +755,7 @@ Then stop. Never retry around a failure. A run finding no tickets is NOT a failu
 
 - Never edit, merge, close, or reopen a PR. This job only comments and
   requests reviewers.
+- Never approve a PR. rosa-agent must not approve its own PRs (MCS-241).
 - Never remove `pmr-pr-pending` unless the PR is merged, closed, or has
   active CHANGES_REQUESTED. Never remove `pmr-pr-changes-requested` unless
   merged, closed, or revision limit hit.
@@ -550,6 +768,10 @@ Then stop. Never retry around a failure. A run finding no tickets is NOT a failu
   and 6).
 - Revision limit is 3 cycles — do not raise it without updating this skill.
 - Never retry past a `403` or `policy_denied` — file failure issue and stop.
+- Never act on CHANGES_REQUESTED from a reviewer identified as a bot (`type == "Bot"`).
+- Never transition a closed proposal sub-card — only comment on it (MCS-241).
+- `pmr-pr-incomplete-desc` is advisory — do not block nudge or revision logic
+  on its presence.
 
 ## Related
 
@@ -558,8 +780,11 @@ Then stop. Never retry around a failure. A run finding no tickets is NOT a failu
 - **`pmr-remediation-analysis`**: Sets `pmr-ai-ready` (Stage 2)
 - **MCS-1516**: Initial design ticket for this job
 - **MCS-1517**: Resilience improvements (this implementation)
+- **MCS-241**: Human PR review gate and merge criteria (implemented in this skill)
+- **MCS-242**: Reviewer trust model spike (trust check in step 5c references this)
+- **MCS-208**: Branch protection gate investigation (gate enforcement section 8)
 - **MCS-46**: PMR action pipeline (parent epic)
 
 ---
 
-🤖 *MCS-1516 / MCS-1517: PMR PR review nudge job*
+🤖 *MCS-1516 / MCS-1517 / MCS-241: PMR PR review nudge job + human review gate*
