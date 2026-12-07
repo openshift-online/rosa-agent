@@ -330,7 +330,7 @@ When `state == "closed"` and `merged == false`:
 
 4. **Return the proposal sub-card to a defined state** (MCS-241). If
    `PROPOSAL_KEY` is set, post a Jira comment on the sub-card:
-   "Associated PR <URL> was closed without merging. Reason (last human
+   "Associated PR `<URL>` was closed without merging. Reason (last human
    comment): `<excerpt>`. Proposal sub-card returned to open — human triage
    required. 🤖 job-pmr-pr-review"
 
@@ -361,6 +361,7 @@ gh api orgs/openshift-online/members/<login> -i 2>/dev/null | head -1
 ```
 
 A reviewer is **trusted** if they are a human (`type == "User"`) AND either:
+
 - Are a member of `openshift-online` org (HTTP 204), OR
 - Their login appears in the repo's CODEOWNERS file.
 
@@ -720,6 +721,7 @@ protection is added):
 | `openshift/rosa-cli` | `main` | Inherited org default | To be verified — see MCS-208 |
 
 **rosa-agent cannot approve or merge its own PR** because:
+
 - GitHub does not allow a PR author to approve their own PR (enforced by platform).
 - This job's guardrails explicitly prohibit merge/approve actions.
 - Branch protection `dismiss_stale_reviews` and `require_code_owner_reviews`
