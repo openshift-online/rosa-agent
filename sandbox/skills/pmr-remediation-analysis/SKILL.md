@@ -672,6 +672,28 @@ The script outputs `{"body": {...ADF doc...}}` ready to POST. The full proposal
 text (Failure Mechanism, Proposed Change, Rationale, Verification Approach,
 Provenance) must be in `$PROPOSAL_TEXT` — do not post a truncated summary.
 
+**Transition the ticket to Refinement:**
+After posting the proposal comment, move the ticket into the Refinement status
+so it appears in the grooming queue and reviewers know it is awaiting their
+decision. Transition IDs are project-specific, so always fetch them first:
+
+```shell
+# Fetch available transitions
+jira -H "Accept: application/json" \
+  "$JB/rest/api/3/issue/<ISSUE-KEY>/transitions"
+
+# Find the transition whose name matches "Refinement" (case-insensitive)
+# then POST it
+jira -H "Content-Type: application/json" \
+  -X POST "$JB/rest/api/3/issue/<ISSUE-KEY>/transitions" \
+  -d '{"transition":{"id":"<refinement-transition-id>"}}'
+```
+
+If no transition named "Refinement" exists in the project, use "Review" as a
+fallback (the nearest equivalent grooming-queue status). If neither exists,
+skip the transition silently — the `pmr-ai-ready` label is sufficient for
+discovery; do not fail the step over a missing transition.
+
 ### Step 8a: Spin off manual investigation tickets
 
 After tagging the ticket (Step 8), scan the full proposal text for items that were explicitly excluded from the code proposal because they require human action — things rosa-agent cannot do due to access restrictions, operational nature, or the need for human judgment. Create one Jira ticket per such item.
