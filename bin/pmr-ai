@@ -14,6 +14,13 @@
 #   CI failing:                 runs pmr-action-item (CI-fix mode)
 #   Other states:               reports status and exits
 #
+# Prerequisites:
+#   1. openshellctl on PATH with the rosa-agent gateway registered:
+#        make openshell-gateway   (requires Vault access; one-time setup per machine)
+#   2. JIRA_API_TOKEN set in your environment
+#   3. JIRA_EMAIL set (required for classic/Basic tokens; omit for scoped/Bearer tokens)
+#   4. curl and python3 on PATH (standard on most systems)
+#
 # Environment variables:
 #   JIRA_API_TOKEN   required — Jira API token
 #   JIRA_EMAIL       required for classic-token auth (Basic); unset for scoped (Bearer)
