@@ -1,0 +1,330 @@
+#!/usr/bin/env bash
+# bin/pmr-ai — state-aware PMR action item launcher
+#
+# Usage:
+#   bin/pmr-ai <JIRA-TICKET-KEY>
+#
+# Checks the ticket's current state via Jira and runs the appropriate
+# PMR pipeline phase without requiring any interaction:
+#
+#   Phase 1 (no proposal yet):  runs pmr-remediation-analysis in a sandbox
+#   Awaiting approval:          prints instructions and exits cleanly
+#   Phase 2 (approved):         runs pmr-action-item in a sandbox
+#   Revision needed:            runs pmr-action-item (revision mode)
+#   CI failing:                 runs pmr-action-item (CI-fix mode)
+#   Other states:               reports status and exits
+#
+# Prerequisites:
+#   1. openshellctl on PATH with the rosa-agent gateway registered:
+#        make openshell-gateway   (requires Vault access; one-time setup per machine)
+#   2. JIRA_API_TOKEN set in your environment
+#   3. JIRA_EMAIL set (required for classic/Basic tokens; omit for scoped/Bearer tokens)
+#   4. curl and python3 on PATH (standard on most systems)
+#
+# Environment variables:
+#   JIRA_API_TOKEN   required — Jira API token
+#   JIRA_EMAIL       required for classic-token auth (Basic); unset for scoped (Bearer)
+#   JIRA_BASE_URL    optional — defaults to https://redhat.atlassian.net
+#   GATEWAY          optional — openshellctl gateway name (default: rosa-agent)
+
+set -euo pipefail
+
+TICKET="${1:-}"
+GATEWAY="${GATEWAY:-rosa-agent}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TEMPLATE="$REPO_ROOT/sandbox/templates/noninteractive.yaml"
+
+# ---- helpers ----------------------------------------------------------------
+
+die()  { echo "ERROR: $*" >&2; exit 1; }
+info() { printf '==> %s\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+
+# ---- validate ---------------------------------------------------------------
+
+[[ -n "$TICKET" ]] || die "Usage: $0 <JIRA-TICKET-KEY>  (e.g. ROSAENG-76679)"
+[[ "$TICKET" =~ ^[A-Z][A-Z0-9]+-[0-9]+$ ]] || die "Invalid ticket key: $TICKET (must match ^[A-Z][A-Z0-9]+-[0-9]+\$)"
+[[ -n "${JIRA_API_TOKEN:-}" ]] || die "JIRA_API_TOKEN is not set"
+command -v openshellctl >/dev/null 2>&1 || die "openshellctl not found on PATH"
+[[ -f "$TEMPLATE" ]] || die "Sandbox template not found: $TEMPLATE"
+
+# ---- Jira auth detection ----------------------------------------------------
+
+_jira_base=""
+_jira_auth=""
+
+_detect_jira_auth() {
+    local site="${JIRA_BASE_URL:-https://redhat.atlassian.net}"
+    local classic_site="https://redhat.atlassian.net"
+
+    # Fast path: JIRA_BASE_URL is already the scoped api.atlassian.com form
+    case "$site" in
+        https://api.atlassian.com/ex/jira/*)
+            if [[ "$(curl -sS -o /dev/null -w '%{http_code}' \
+                    -H "Authorization: Bearer $JIRA_API_TOKEN" \
+                    "$site/rest/api/3/myself")" == "200" ]]; then
+                _jira_base="${site%/}"
+                _jira_auth="bearer"
+                return
+            fi
+            ;;
+    esac
+
+    # Discover cloudId then try scoped Bearer
+    local cid
+    cid=$(curl -sS "$classic_site/_edge/tenant_info" 2>/dev/null \
+        | python3 -I -c "import sys,json; print(json.load(sys.stdin)['cloudId'])" 2>/dev/null || true)
+
+    if [[ -n "$cid" ]]; then
+        local scoped="https://api.atlassian.com/ex/jira/$cid"
+        if [[ "$(curl -sS -o /dev/null -w '%{http_code}' \
+                -H "Authorization: Bearer $JIRA_API_TOKEN" \
+                "$scoped/rest/api/3/myself")" == "200" ]]; then
+            _jira_base="$scoped"
+            _jira_auth="bearer"
+            return
+        fi
+    fi
+
+    # Fall back to classic Basic auth
+    if [[ -n "${JIRA_EMAIL:-}" ]]; then
+        if [[ "$(curl -sS -o /dev/null -w '%{http_code}' \
+                -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+                "$classic_site/rest/api/3/myself")" == "200" ]]; then
+            _jira_base="$classic_site"
+            _jira_auth="basic"
+            return
+        fi
+    fi
+
+    die "Jira auth failed. Check JIRA_API_TOKEN (and JIRA_EMAIL for classic tokens)."
+}
+
+jira_get() {
+    if [[ "$_jira_auth" == "bearer" ]]; then
+        curl -sS -H "Authorization: Bearer $JIRA_API_TOKEN" \
+            -H "Accept: application/json" "$_jira_base/$1"
+    else
+        curl -sS -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
+            -H "Accept: application/json" "$_jira_base/$1"
+    fi
+}
+
+# ---- state detection --------------------------------------------------------
+
+get_ticket_state() {
+    local key="$1"
+    local issue
+    issue=$(jira_get "rest/api/3/issue/$key?fields=labels,status,summary")
+
+    python3 -I -c "
+import sys, json
+
+d = json.load(sys.stdin)
+
+errors = d.get('errorMessages', [])
+if errors:
+    print('ERROR=' + errors[0])
+    sys.exit(0)
+
+f = d.get('fields', {})
+labels = set(f.get('labels', []))
+summary = f.get('summary', '(no summary)')
+
+print('SUMMARY=' + summary)
+
+if 'pmr-ai' not in labels:
+    print('STATE=not-pmr-ai')
+elif 'pmr-pr-merged' in labels or 'pmr-pr-closed-no-merge' in labels:
+    print('STATE=done')
+elif 'pmr-ai-wip' in labels:
+    print('STATE=wip')
+elif 'pmr-ai-blocked' in labels:
+    print('STATE=blocked')
+elif 'pmr-pr-ci-failing' in labels:
+    print('STATE=ci-failing')
+elif 'pmr-pr-changes-requested' in labels:
+    print('STATE=changes-requested')
+elif 'pmr-pr-pending' in labels:
+    print('STATE=pr-pending')
+elif 'pmr-ai-ready' in labels:
+    print('STATE=ready')
+else:
+    print('STATE=needs-proposal')
+" <<< "$issue"
+}
+
+check_approval() {
+    local key="$1"
+    jira_get "rest/api/3/issue/$key/comment" | python3 -I -c "
+import sys, json, re
+
+data = json.load(sys.stdin)
+comments = data.get('comments', [])
+
+APPROVAL_RE = re.compile(r'rosa.?agent', re.IGNORECASE)
+SIGNAL_RE = re.compile(
+    r'\b(approved|lgtm|looks\s+good|go\s+ahead|ship\s+it|implement|proceed|yes)\b',
+    re.IGNORECASE)
+
+latest_approval_ts = ''
+latest_nonbot_ts = ''
+
+for c in comments:
+    ts = c.get('created', '')
+    author_type = c.get('author', {}).get('accountType', 'atlassian')
+    body = ''
+    for node in c.get('body', {}).get('content', []):
+        for inline in node.get('content', []):
+            if inline.get('type') == 'text':
+                body += inline.get('text', '')
+    if author_type != 'app':
+        if ts > latest_nonbot_ts:
+            latest_nonbot_ts = ts
+        if APPROVAL_RE.search(body) and SIGNAL_RE.search(body):
+            if ts > latest_approval_ts:
+                latest_approval_ts = ts
+
+if latest_approval_ts and latest_approval_ts >= latest_nonbot_ts:
+    print('APPROVED')
+else:
+    print('NOT_APPROVED')
+"
+}
+
+# ---- sandbox launch ---------------------------------------------------------
+
+spawn_sandbox() {
+    local name="$1"
+    local prompt="$2"
+
+    info "Launching sandbox: $name"
+    note "Prompt: $prompt"
+    echo ""
+
+    openshellctl -g "$GATEWAY" sandbox create \
+        --replace \
+        -f "$TEMPLATE" \
+        -p "NAME=$name" \
+        -p "PROMPT=$prompt"
+}
+
+# ---- main -------------------------------------------------------------------
+
+info "Authenticating with Jira..."
+_detect_jira_auth
+
+info "Fetching state for $TICKET..."
+state_output=$(get_ticket_state "$TICKET")
+
+# Surface errors from Jira
+if echo "$state_output" | grep -q '^ERROR='; then
+    err=$(echo "$state_output" | grep '^ERROR=' | cut -d= -f2-)
+    die "Jira returned an error for $TICKET: $err"
+fi
+
+SUMMARY=$(echo "$state_output" | grep '^SUMMARY=' | cut -d= -f2-)
+STATE=$(echo "$state_output" | grep '^STATE=' | cut -d= -f2-)
+
+JIRA_URL="${_jira_base%%/ex/jira/*}"
+# Normalize to browser URL
+TICKET_URL="https://redhat.atlassian.net/browse/$TICKET"
+
+echo ""
+echo "  Ticket : $TICKET"
+echo "  Summary: $SUMMARY"
+echo "  State  : $STATE"
+echo "  URL    : $TICKET_URL"
+echo ""
+
+SANDBOX_NAME="pmr-ai-$(echo "$TICKET" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
+
+case "$STATE" in
+    not-pmr-ai)
+        die "$TICKET does not have the pmr-ai label — not a PMR action item."
+        ;;
+
+    needs-proposal)
+        info "No proposal found. Running pmr-remediation-analysis..."
+        spawn_sandbox "$SANDBOX_NAME" "/pmr-remediation-analysis $TICKET"
+        echo ""
+        echo "  Proposal posted. Review it at:"
+        echo "    $TICKET_URL"
+        echo ""
+        echo "  To approve, comment on the ticket:"
+        echo "    @rosa-agent approved"
+        echo ""
+        echo "  Then re-run:"
+        echo "    $0 $TICKET"
+        ;;
+
+    ready)
+        info "Proposal exists. Checking for approval comment..."
+        approval=$(check_approval "$TICKET")
+        if [[ "$approval" == "APPROVED" ]]; then
+            info "Approval detected. Running pmr-action-item..."
+            spawn_sandbox "$SANDBOX_NAME" "/pmr-action-item $TICKET"
+            echo ""
+            echo "  Implementation complete. Check $TICKET_URL for the PR link."
+        else
+            echo "  No approval comment found yet."
+            echo ""
+            echo "  Review the proposal at:"
+            echo "    $TICKET_URL"
+            echo ""
+            echo "  When ready, comment on the ticket:"
+            echo "    @rosa-agent approved"
+            echo ""
+            echo "  Then re-run:"
+            echo "    $0 $TICKET"
+        fi
+        ;;
+
+    changes-requested)
+        info "Reviewer requested changes. Running pmr-action-item (revision mode)..."
+        spawn_sandbox "$SANDBOX_NAME" "/pmr-action-item $TICKET"
+        echo ""
+        echo "  Revision complete. Check $TICKET_URL for the updated PR."
+        ;;
+
+    ci-failing)
+        info "CI is failing. Running pmr-action-item (CI-fix mode)..."
+        spawn_sandbox "$SANDBOX_NAME" "/pmr-action-item $TICKET"
+        echo ""
+        echo "  CI fix complete. Check $TICKET_URL for the updated PR."
+        ;;
+
+    pr-pending)
+        echo "  A PR is open and awaiting review."
+        echo "  Check $TICKET_URL for the PR link."
+        ;;
+
+    wip)
+        echo "  Implementation is already in progress."
+        echo "  Check $TICKET_URL for status updates."
+        echo ""
+        echo "  If this run is stale (the sandbox crashed), remove the"
+        echo "  pmr-ai-wip label from the ticket and re-run."
+        ;;
+
+    blocked)
+        echo "  Ticket is blocked and needs human triage."
+        echo "  Check $TICKET_URL for the blocker comment."
+        echo ""
+        echo "  To re-queue after resolving the blocker:"
+        echo "    1. Remove the pmr-ai-blocked label"
+        echo "    2. Re-add the pmr-ai-ready label"
+        echo "    3. Re-run: $0 $TICKET"
+        ;;
+
+    done)
+        echo "  Work on $TICKET is complete (PR merged or closed)."
+        echo "  Check $TICKET_URL for details."
+        ;;
+
+    *)
+        die "Unrecognised state: $STATE — this is a bug in $0"
+        ;;
+esac
