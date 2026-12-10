@@ -656,7 +656,15 @@ COMMENT_TEXT="PMR Remediation Analysis: Proposal complete — pmr-ai-ready tagge
 
 ${PROPOSAL_TEXT}
 
-Next: Human grooming gate for approval before implementation."
+Next: Human grooming gate — please review the proposal above.
+
+To **approve** this proposal and start implementation, comment on this ticket with something like:
+
+> @rosa-agent approved
+
+The exact wording is flexible — any comment that mentions rosa-agent and signals approval (e.g. "approved", "lgtm", "looks good", "go ahead", "ship it", "implement") will be recognized. Once approved, rosa-agent will pick up the ticket automatically.
+
+To **request changes**, reply with your feedback. The proposal will not proceed until a fresh approval comment is added."
 
 # Convert to ADF JSON
 ADF_BODY=$(echo "$COMMENT_TEXT" | python3 -I \
