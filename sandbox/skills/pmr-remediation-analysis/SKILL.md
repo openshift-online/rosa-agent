@@ -656,7 +656,15 @@ COMMENT_TEXT="PMR Remediation Analysis: Proposal complete — pmr-ai-ready tagge
 
 ${PROPOSAL_TEXT}
 
-Next: Human grooming gate for approval before implementation."
+Next: Human grooming gate — please review the proposal above.
+
+To **approve** this proposal and start implementation, comment on this ticket with something like:
+
+> @rosa-agent approved
+
+The exact wording is flexible — any comment that mentions rosa-agent and signals approval (e.g. "approved", "lgtm", "looks good", "go ahead", "ship it", "implement") will be recognized. Once approved, rosa-agent will pick up the ticket automatically.
+
+To **request changes**, reply with your feedback. The proposal will not proceed until a fresh approval comment is added."
 
 # Convert to ADF JSON
 ADF_BODY=$(echo "$COMMENT_TEXT" | python3 -I \
@@ -671,6 +679,120 @@ jira -H "Content-Type: application/json" \
 The script outputs `{"body": {...ADF doc...}}` ready to POST. The full proposal
 text (Failure Mechanism, Proposed Change, Rationale, Verification Approach,
 Provenance) must be in `$PROPOSAL_TEXT` — do not post a truncated summary.
+
+**@mention the reviewer if this is a revision:**
+After posting the proposal, check whether the ticket already has a prior
+change-request comment (i.e., a non-bot, non-approval human comment that
+pre-dates this proposal post). If one exists, post a short ADF comment that
+@mentions that person so they receive a Jira notification. A bare text
+`@name` does NOT trigger a notification — the ADF mention node is required.
+
+```shell
+# Fetch comments and find the most recent non-bot, non-approval human comment
+COMMENTS=$(jira -H "Accept: application/json" "$JB/rest/api/3/issue/<ISSUE-KEY>/comment")
+
+python3 -I - <<'PYEOF'
+import sys, json, re, os, subprocess
+
+comments_json = os.environ.get("COMMENTS", "")
+# Pass via env to avoid shell-injection on untrusted comment text
+data = json.loads(comments_json)
+comments = data.get("comments", [])
+
+APPROVAL_RE = re.compile(r"rosa.?agent", re.IGNORECASE)
+SIGNAL_RE = re.compile(
+    r"\b(approved|lgtm|looks\s+good|go\s+ahead|ship\s+it|implement|proceed|yes)\b",
+    re.IGNORECASE)
+
+# Walk comments newest-first; skip bot/app comments and approval comments.
+# Stop at the first human change-request comment.
+reviewer_id = None
+reviewer_name = None
+for c in reversed(comments):
+    author = c.get("author", {})
+    if author.get("accountType") == "app":
+        continue
+    if author.get("displayName") == "ROSA Agent":
+        continue
+    # Extract plain text
+    body = ""
+    for node in c.get("body", {}).get("content", []):
+        for inline in node.get("content", []):
+            if inline.get("type") == "text":
+                body += inline.get("text", "")
+    # Skip approval comments
+    if APPROVAL_RE.search(body) and SIGNAL_RE.search(body):
+        continue
+    # This is a change-request comment
+    reviewer_id = author.get("accountId")
+    reviewer_name = author.get("displayName", "reviewer")
+    break
+
+if reviewer_id:
+    mention_payload = json.dumps({
+        "body": {
+            "type": "doc",
+            "version": 1,
+            "content": [{
+                "type": "paragraph",
+                "content": [
+                    {
+                        "type": "mention",
+                        "attrs": {"id": reviewer_id, "text": f"@{reviewer_name}"}
+                    },
+                    {
+                        "type": "text",
+                        "text": " — revised proposal posted above addressing your feedback. Please re-review when you get a chance."
+                    }
+                ]
+            }]
+        }
+    })
+    print(mention_payload)
+else:
+    print("")  # no prior reviewer; skip
+PYEOF
+```
+
+Capture the output. If it is non-empty, POST it as a Jira comment:
+
+```shell
+MENTION_PAYLOAD=$(COMMENTS="$COMMENTS" python3 -I <<'PYEOF'
+# ... script above ...
+PYEOF
+)
+
+if [ -n "$MENTION_PAYLOAD" ]; then
+  jira -H "Content-Type: application/json" \
+    -X POST "$JB/rest/api/3/issue/<ISSUE-KEY>/comment" \
+    -d "$MENTION_PAYLOAD"
+fi
+```
+
+Skip this step entirely if the ticket has no prior human comments (i.e., this
+is an initial proposal, not a revision). Never @mention the agent itself.
+
+**Transition the ticket to Refinement:**
+After posting the proposal comment, move the ticket into the Refinement status
+so it appears in the grooming queue and reviewers know it is awaiting their
+decision. Transition IDs are project-specific, so always fetch them first:
+
+```shell
+# Fetch available transitions
+jira -H "Accept: application/json" \
+  "$JB/rest/api/3/issue/<ISSUE-KEY>/transitions"
+
+# Find the transition whose name matches "Refinement" (case-insensitive)
+# then POST it
+jira -H "Content-Type: application/json" \
+  -X POST "$JB/rest/api/3/issue/<ISSUE-KEY>/transitions" \
+  -d '{"transition":{"id":"<refinement-transition-id>"}}'
+```
+
+If no transition named "Refinement" exists in the project, use "Review" as a
+fallback (the nearest equivalent grooming-queue status). If neither exists,
+skip the transition silently — the `pmr-ai-ready` label is sufficient for
+discovery; do not fail the step over a missing transition.
 
 ### Step 8a: Spin off manual investigation tickets
 

@@ -36,19 +36,94 @@ This skill runs in three modes, detected automatically in step 2:
 
 - The ticket has been through the proposal stage (`pmr-remediation-analysis` skill)
 - A structured remediation proposal exists as a Jira comment
-- Human grooming gate has approved (or is pending)
-- The ticket is ready for implementation
+- The ticket is awaiting human grooming-gate approval (or has already been approved)
+
+**Grooming gate approval — comment-based detection:**
+
+The grooming gate is approved when a human leaves a comment on the ticket that
+both mentions `rosa-agent` and contains an approval signal. The check is
+case-insensitive and partial-match — it does NOT require an exact phrase.
+
+Approval signals (any one is sufficient): `approved`, `lgtm`, `looks good`,
+`go ahead`, `ship it`, `implement`, `proceed`, `yes`.
+
+A matching comment looks like any of these:
+
+- "@rosa-agent approved"
+- "lgtm, @rosa-agent go ahead"
+- "@rosa-agent looks good to me, ship it"
 
 **For cron/enumerator use:** any script that feeds issue keys to this skill MUST
-filter by `statusCategory = "To Do"` in its JQL. Tickets already In Progress or
-Done must never be handed to this skill — the status transition in step 2b is the
-distributed lock that makes this work across concurrent runs.
+scan ticket comments for the approval signal described above. Tickets whose
+most-recent non-approval comment is *newer* than their most-recent approval
+comment are considered "changes requested" and must NOT be handed to this skill.
 
-Example enumerator JQL:
+Example enumerator logic (pseudocode):
 
 ```text
-project IN ("ROSAENG", "MCS") AND labels = "pmr-ai" AND labels = "pmr-ai-ready"
-  AND assignee = "<rosa-agent accountId>" AND statusCategory = "To Do" ORDER BY created ASC
+# 1. Find candidates: pmr-ai-ready, Refinement or To Do status, not wip/blocked
+JQL: project IN ("ROSAENG", "MCS") AND labels = "pmr-ai" AND labels = "pmr-ai-ready"
+     AND labels NOT IN ("pmr-ai-wip", "pmr-ai-blocked")
+     AND statusCategory IN ("To Do", "In Progress")  -- "Refinement" maps to "To Do"
+     ORDER BY created ASC
+
+# 2. For each candidate: fetch comments
+GET $JB/rest/api/3/issue/<KEY>/comment
+
+# 3. Scan comments for approval signal (case-insensitive)
+#    - body text contains "rosa-agent" (or "@rosa-agent")
+#    - AND body text matches one of: approved, lgtm, looks good, go ahead, ship it,
+#      implement, proceed, yes
+#    Consider only the LATEST approval comment and the LATEST non-bot comment.
+#    If the latest non-bot comment is newer than the latest approval comment,
+#    assume changes were requested — skip this ticket.
+
+# 4. If approved: hand the issue key to pmr-action-item skill
+```
+
+Shell snippet for the approval-comment scan:
+
+```shell
+COMMENTS=$(jira -H "Accept: application/json" "$JB/rest/api/3/issue/<KEY>/comment")
+
+# python3 -I approach (safe with untrusted input):
+python3 -I - "$COMMENTS" <<'PYEOF'
+import sys, json, re
+
+comments_json = sys.argv[1]
+data = json.loads(comments_json)
+comments = data.get("comments", [])
+
+APPROVAL_RE = re.compile(r'rosa.?agent', re.IGNORECASE)
+SIGNAL_RE = re.compile(
+    r'\b(approved|lgtm|looks\s+good|go\s+ahead|ship\s+it|implement|proceed|yes)\b',
+    re.IGNORECASE)
+
+latest_approval_ts = ""
+latest_nonbot_ts = ""
+
+for c in comments:
+    ts = c.get("created", "")
+    author_type = c.get("author", {}).get("accountType", "atlassian")
+    body = ""
+    # ADF body — extract plain text from paragraph nodes
+    for node in c.get("body", {}).get("content", []):
+        for inline in node.get("content", []):
+            if inline.get("type") == "text":
+                body += inline.get("text", "")
+
+    if author_type != "app":  # skip bot/app comments
+        if ts > latest_nonbot_ts:
+            latest_nonbot_ts = ts
+        if APPROVAL_RE.search(body) and SIGNAL_RE.search(body):
+            if ts > latest_approval_ts:
+                latest_approval_ts = ts
+
+if latest_approval_ts and latest_approval_ts >= latest_nonbot_ts:
+    print("APPROVED")
+else:
+    print("NOT_APPROVED")
+PYEOF
 ```
 
 Retrieval/mechanics that are genuinely deterministic (fork sync, failure
