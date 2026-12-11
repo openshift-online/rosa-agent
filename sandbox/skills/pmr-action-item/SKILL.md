@@ -48,6 +48,7 @@ Approval signals (any one is sufficient): `approved`, `lgtm`, `looks good`,
 `go ahead`, `ship it`, `implement`, `proceed`, `yes`.
 
 A matching comment looks like any of these:
+
 - "@rosa-agent approved"
 - "lgtm, @rosa-agent go ahead"
 - "@rosa-agent looks good to me, ship it"
