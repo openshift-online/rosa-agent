@@ -794,7 +794,6 @@ fallback (the nearest equivalent grooming-queue status). If neither exists,
 skip the transition silently — the `pmr-ai-ready` label is sufficient for
 discovery; do not fail the step over a missing transition.
 
->>>>>>> 1e59e11 (feat(pmr-remediation-analysis): @mention reviewer when posting a revised proposal)
 ### Step 8a: Spin off manual investigation tickets
 
 After tagging the ticket (Step 8), scan the full proposal text for items that were explicitly excluded from the code proposal because they require human action — things rosa-agent cannot do due to access restrictions, operational nature, or the need for human judgment. Create one Jira ticket per such item.
