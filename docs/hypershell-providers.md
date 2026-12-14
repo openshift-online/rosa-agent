@@ -544,6 +544,42 @@ SSO service-account client ID and secret and exchanges them for an OCM access
 token, refreshing it before expiry. The sandbox only ever sees an opaque
 placeholder. Backplane accepts the OCM token as a bearer.
 
+**Upstream proxy prerequisite (backplane):**
+
+Backplane API hosts (`api.backplane.openshift.com` and stage/integration
+variants) are reachable only through the Red Hat corporate forward proxy
+(`squid.corp.redhat.com:3128`). SRE laptops configure this at
+`~/.config/backplane/config.json`; the gateway's compute driver must be
+configured equivalently before creating the OCM provider.
+
+The OpenShell supervisor chains CONNECT tunnels through the corporate proxy
+transparently — L7 enforcement (deny/allow rules, credential substitution)
+is fully preserved. The proxy configuration reaches the supervisor as CLI
+arguments set by the compute driver, never through environment variables
+(which the sandbox image could override).
+
+Configure the gateway compute driver with:
+
+```yaml
+# KubernetesComputeConfig fields (set by the platform team on the gateway):
+https_proxy: "http://squid.corp.redhat.com:3128"
+no_proxy: "<cluster-internal services, gateway host, loopback>"
+# Optional, only if the proxy requires authentication:
+# proxy_auth_secret_name: "<k8s-secret-name>"
+# proxy_auth_secret_key: "credentials"
+# proxy_auth_allow_insecure: true   # only for http:// proxy
+```
+
+Without this, the supervisor cannot dial the backplane endpoints and every
+sandbox request to backplane will time out. OCM API hosts
+(`api.openshift.com` etc.) may or may not need the proxy depending on the
+gateway cluster's network — include them in `NO_PROXY` only if they are
+directly reachable.
+
+See `NVIDIA/OpenShell` `crates/openshell-supervisor-network/src/upstream_proxy.rs`
+for the full upstream proxy spec and `crates/openshell-driver-kubernetes/src/config.rs`
+for the Kubernetes driver fields.
+
 **Service-account provisioning (automated):**
 
 The service-account provider is declared in `hack/providers.yaml` and

@@ -70,12 +70,24 @@
 #   (after `provider create ... --credential OCM_USER_TOKEN=placeholder`, and
 #   followed by `provider refresh rotate`). rm "$OCM_CONFIG" afterwards.
 #
+# Upstream proxy requirement:
+#   SRE laptops reach backplane through a corporate forward proxy
+#   (squid.corp.redhat.com:3128, configured at ~/.config/backplane/config.json).
+#   The gateway cluster requires the same proxy. OpenShell's supervisor chains
+#   TLS tunnels through the proxy transparently — L7 enforcement (deny_rules,
+#   credential substitution) is preserved. Configure the gateway's compute
+#   driver with:
+#     https_proxy: http://squid.corp.redhat.com:3128
+#   and a NO_PROXY list that bypasses cluster-internal services. Without this
+#   the supervisor cannot dial the backplane endpoints listed below and every
+#   sandbox request to backplane will time out.
+#   See NVIDIA/OpenShell crates/openshell-supervisor-network/src/upstream_proxy.rs
+#   and crates/openshell-driver-kubernetes/src/config.rs for the full spec.
+#
 # Open items (plan 0027):
 #   1. Backplane hostnames: get the BACKPLANE_API_URL values from the
 #      backplane owners and confirm they may appear in this public repository.
-#   2. Reachability: SRE laptops reach backplane through a proxy. Prove a
-#      gateway cluster can reach it directly before creating the provider.
-#   3. What role the service account gets on a cluster, and that it cannot
+#   2. What role the service account gets on a cluster, and that it cannot
 #      elevate.
 
 id: ocm

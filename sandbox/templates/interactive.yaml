@@ -20,7 +20,9 @@ spec:
     # Opt-in: attach separately when needed for registry inspection.
     # - name: ro-image_inspect
     # Opt-in: attach separately when needed for OCM + Backplane cluster access.
-    # Requires BACKPLANE_API_URL in env below.
+    # Requires BACKPLANE_API_URL in env below and the gateway's compute driver
+    # configured with https_proxy=http://squid.corp.redhat.com:3128 for
+    # backplane reachability. See docs/hypershell-providers.md.
     # - name: rosa-agent-ocm
     # Staged: enable once gitlab.cee.redhat.com is reachable and provider is created.
     # - name: rosa-agent-gitlab

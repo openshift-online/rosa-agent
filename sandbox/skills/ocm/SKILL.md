@@ -117,6 +117,10 @@ variations or attempt to bypass the proxy.
 - **`oc` commands time out** -- the cluster may be hibernating. Backplane
   pre-checks (hibernation, access protection) are skipped when kubeconfig is
   built directly. Check cluster state with `ocm describe cluster <id>`.
+  If all backplane requests time out, the gateway may be missing its upstream
+  proxy configuration (backplane is reachable only via
+  `squid.corp.redhat.com:3128`). This is a gateway operator issue, not
+  something fixable from inside the sandbox.
 - **403 from proxy** -- the operation is not allowed by the profile. Report
   the denied path and do not retry.
 - **`oc adm inspect` produces a partial bundle** -- most resource gathering
