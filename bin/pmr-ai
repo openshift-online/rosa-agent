@@ -209,6 +209,9 @@ spawn_sandbox() {
     info "Launching sandbox: $name (gateway: $gw_label)"
     note "Prompt: $prompt"
     echo ""
+    note "Processing — this may take several minutes while the sandbox runs."
+    note "Output will appear below once the agent begins working."
+    echo ""
 
     if ! openshellctl "${GATEWAY_FLAG[@]}" sandbox create \
         --replace \
