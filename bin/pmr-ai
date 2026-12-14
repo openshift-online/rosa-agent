@@ -267,7 +267,8 @@ echo "  State  : $STATE"
 echo "  URL    : $TICKET_URL"
 echo ""
 
-SANDBOX_NAME="pmr-ai-$(echo "$TICKET" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
+# Max sandbox name length is 19; use short prefix "pa-" (pmr-ai) and truncate
+SANDBOX_NAME="$(echo "pa-$TICKET" | tr '[:upper:]' '[:lower:]' | tr '_' '-' | cut -c1-19)"
 
 case "$STATE" in
     not-pmr-ai)
