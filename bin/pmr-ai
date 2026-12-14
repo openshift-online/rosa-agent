@@ -204,11 +204,33 @@ spawn_sandbox() {
     note "Prompt: $prompt"
     echo ""
 
-    openshellctl -g "$GATEWAY" sandbox create \
+    if ! openshellctl -g "$GATEWAY" sandbox create \
         --replace \
         -f "$TEMPLATE" \
         -p "NAME=$name" \
-        -p "PROMPT=$prompt"
+        -p "PROMPT=$prompt" 2>&1; then
+        echo "" >&2
+        echo "ERROR: sandbox create failed. Common causes:" >&2
+        echo "" >&2
+        echo "  1. Gateway not registered — run: make openshell-gateway" >&2
+        echo "     (requires Vault access; one-time setup per machine)" >&2
+        echo "" >&2
+        echo "  2. Missing or unexported environment variables. Ensure these are" >&2
+        echo "     set AND exported (use 'export VAR=value') in your shell:" >&2
+        echo "" >&2
+        echo "       OPENSHELL_GATEWAY_ENDPOINT  — gateway URL (e.g. https://...)" >&2
+        echo "       OPENSHELL_TOKEN             — bearer token (if not using Vault)" >&2
+        echo "       OPENSHELL_VAULT_KV_MOUNT    — Vault KV mount (e.g. osd-sre)" >&2
+        echo "       OPENSHELL_VAULT_KV_PATH     — Vault KV path (e.g. rosa-agent)" >&2
+        echo "       OPENSHELL_WORKSPACE         — workspace name (default: default)" >&2
+        echo "" >&2
+        echo "     Check which are set: env | grep OPENSHELL" >&2
+        echo "     Check which are exported: export -p | grep OPENSHELL" >&2
+        echo "" >&2
+        echo "  3. VPN not connected — the sandbox compute endpoint may be" >&2
+        echo "     on an internal network. Verify your VPN is active." >&2
+        exit 1
+    fi
 }
 
 # ---- main -------------------------------------------------------------------
