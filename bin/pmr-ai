@@ -185,6 +185,8 @@ for c in comments:
         for inline in node.get('content', []):
             if inline.get('type') == 'text':
                 body += inline.get('text', '')
+            elif inline.get('type') == 'mention':
+                body += inline.get('attrs', {}).get('text', '')
     if author_type != 'app':
         if ts > latest_nonbot_ts:
             latest_nonbot_ts = ts
