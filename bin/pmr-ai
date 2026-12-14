@@ -25,12 +25,17 @@
 #   JIRA_API_TOKEN   required — Jira API token
 #   JIRA_EMAIL       required for classic-token auth (Basic); unset for scoped (Bearer)
 #   JIRA_BASE_URL    optional — defaults to https://redhat.atlassian.net
-#   GATEWAY          optional — openshellctl gateway name (default: rosa-agent)
+#   GATEWAY          optional — openshellctl gateway name; if unset and
+#                    OPENSHELL_GATEWAY is also unset, openshellctl's default
+#                    gateway from its config file is used (omits -g flag)
 
 set -euo pipefail
 
 TICKET="${1:-}"
-GATEWAY="${GATEWAY:-rosa-agent}"
+# Resolve gateway: explicit GATEWAY env > openshellctl's own OPENSHELL_GATEWAY env > no -g flag
+_GATEWAY="${GATEWAY:-${OPENSHELL_GATEWAY:-}}"
+GATEWAY_FLAG=()
+[[ -n "$_GATEWAY" ]] && GATEWAY_FLAG=(-g "$_GATEWAY")
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -200,11 +205,12 @@ spawn_sandbox() {
     local name="$1"
     local prompt="$2"
 
-    info "Launching sandbox: $name"
+    local gw_label="${_GATEWAY:-<default>}"
+    info "Launching sandbox: $name (gateway: $gw_label)"
     note "Prompt: $prompt"
     echo ""
 
-    if ! openshellctl -g "$GATEWAY" sandbox create \
+    if ! openshellctl "${GATEWAY_FLAG[@]}" sandbox create \
         --replace \
         -f "$TEMPLATE" \
         -p "NAME=$name" \
