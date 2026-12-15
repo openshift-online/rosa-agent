@@ -511,6 +511,7 @@ intuition across. For `graphql`, `read-write` is `query` plus `mutation`; for
 | `rosa-agent-github` | `github` | Classic PAT from Vault (fine-grained pending org approval) |
 | `rosa-agent-jira` | `atlassian-jira` | API token from Vault |
 | `rosa-agent-pagerduty` | `pagerduty` | API token from Vault; rotated via refresh strategy |
+| `rosa-agent-ocm` | `ocm` | SSO service-account client credentials from Vault; rotated via refresh strategy (plan 0027) |
 
 ### Capability providers (credential-less; one per gateway)
 
@@ -535,6 +536,92 @@ for `go-modules` and the S3 bucket for `image-inspect`). Confirm each from a
 live redirect trace before attaching those providers to production sandboxes.
 See the comments in `provider-profiles/go-modules.yaml` and
 `provider-profiles/image-inspect.yaml`.
+
+### `rosa-agent-ocm` (plan 0027)
+
+The OCM provider uses a gateway-refreshed credential. The gateway holds the
+SSO service-account client ID and secret and exchanges them for an OCM access
+token, refreshing it before expiry. The sandbox only ever sees an opaque
+placeholder. Backplane accepts the OCM token as a bearer.
+
+**Upstream proxy prerequisite (backplane):**
+
+Backplane API hosts (`api.backplane.openshift.com` and stage/integration
+variants) are reachable only through the Red Hat corporate forward proxy
+(`squid.corp.redhat.com:3128`). SRE laptops configure this at
+`~/.config/backplane/config.json`; the gateway's compute driver must be
+configured equivalently before creating the OCM provider.
+
+The OpenShell supervisor chains CONNECT tunnels through the corporate proxy
+transparently — L7 enforcement (deny/allow rules, credential substitution)
+is fully preserved. The proxy configuration reaches the supervisor as CLI
+arguments set by the compute driver, never through environment variables
+(which the sandbox image could override).
+
+Configure the gateway compute driver with:
+
+```yaml
+# KubernetesComputeConfig fields (set by the platform team on the gateway):
+https_proxy: "http://squid.corp.redhat.com:3128"
+no_proxy: "<cluster-internal services, gateway host, loopback>"
+# Optional, only if the proxy requires authentication:
+# proxy_auth_secret_name: "<k8s-secret-name>"
+# proxy_auth_secret_key: "credentials"
+# proxy_auth_allow_insecure: true   # only for http:// proxy
+```
+
+Without this, the supervisor cannot dial the backplane endpoints and every
+sandbox request to backplane will time out. OCM API hosts
+(`api.openshift.com` etc.) may or may not need the proxy depending on the
+gateway cluster's network — include them in `NO_PROXY` only if they are
+directly reachable.
+
+See `NVIDIA/OpenShell` `crates/openshell-supervisor-network/src/upstream_proxy.rs`
+for the full upstream proxy spec and `crates/openshell-driver-kubernetes/src/config.rs`
+for the Kubernetes driver fields.
+
+**Service-account provisioning (automated):**
+
+The service-account provider is declared in `hack/providers.yaml` and
+provisioned alongside the other providers:
+
+```sh
+make provider PROVIDER=rosa-agent-ocm   # provision just this one
+make providers                           # or provision all providers
+```
+
+This creates the provider, configures the OAuth2 client-credentials refresh
+strategy using the `ocm.client-id` and `ocm.client-secret` fields from
+the nested `ocm` object in Vault, and performs the first token rotation.
+See `hack/providers.yaml` for the full descriptor.
+
+**Personal SRE identity (manual):**
+
+An SRE who needs their own identity instead of the service account creates a
+separate provider with `OCM_USER_TOKEN`:
+
+```sh
+openshell -g <registration> provider create --name rosa-agent-ocm-personal \
+    --type ocm --global-profile --credential OCM_USER_TOKEN=placeholder
+```
+
+Then configure a refresh strategy for the SRE's personal SSO refresh token,
+or inject a short-lived token directly. The profile accepts either
+`OCM_TOKEN` or `OCM_USER_TOKEN` (`required: false` on both) — the provider
+configures whichever one it injects.
+
+**Sandbox creation with OCM attached:**
+
+```sh
+openshell -g <registration> sandbox create \
+  --name ocm-test \
+  --from <agent-image> \
+  --provider rosa-agent-ocm \
+  --env BACKPLANE_API_URL=https://api.backplane.openshift.com \
+  --env OCM_API_URL=https://api.openshift.com \
+  --no-auto-providers \
+  -- bash
+```
 
 ### `anthropic_api` — not restored (plan 0014)
 

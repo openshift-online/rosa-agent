@@ -93,13 +93,23 @@ identify which Vault field a provider uses.
 Set the variables for this procedure:
 
 ```bash
-CREDENTIAL_FIELD="<vault-field-name-for-provider-credential>"
 CREDENTIAL_ENV="<env-var-name-from-provider-profile>"
 PROVIDER_NAME="<openshell-provider-name>"
 ```
 
-For a managed provider, take `CREDENTIAL_FIELD` (`vault_field`) and
-`CREDENTIAL_ENV` (`key`) from its entry in `hack/providers.yaml`.
+For a managed provider, take `CREDENTIAL_ENV` (`key`) from its entry in
+`hack/providers.yaml`.
+
+Vault fields are either flat top-level strings or nested inside a JSON
+object. Check `hack/providers.yaml` for the `vault_field` and optional
+`json_path`. For nested fields, set both:
+
+```bash
+VAULT_FIELD="<top-level-key>"
+JSON_PATH="<dot-path-within-object>"
+```
+
+For flat fields, set only `VAULT_FIELD` and leave `JSON_PATH` empty.
 
 ## Step 1 -- Authenticate to Vault
 
@@ -126,10 +136,37 @@ echo "${PREV_VERSION}"
 Replace the credential value in the Vault KV v2 secret. This patches only the
 specified field; all other fields in the secret are preserved.
 
+Read the new credential into a shell variable so it never appears in `ps`
+output or shell history:
+
 ```bash
-vault kv patch -mount=osd-sre rosa-agent \
-  "${CREDENTIAL_FIELD}=<new-credential-value>"
+read -rs NEW_CRED; export NEW_CRED
 ```
+
+For flat fields:
+
+```bash
+jq -n --arg k "${VAULT_FIELD}" '{($k): env.NEW_CRED}' \
+  | vault kv patch -mount=osd-sre rosa-agent -
+```
+
+For nested fields (e.g., `github.token`): pipe a JSON object into
+`vault kv patch -`. The Vault CLI only interprets values as structured JSON
+when read from stdin (or a file); a `key=value` argument always stores the
+value as a string, which would corrupt the nested object and break every
+downstream consumer that expects `val["token"]`.
+
+```bash
+vault kv get -mount=osd-sre -format=json rosa-agent \
+  | jq ".data.data.\"${VAULT_FIELD}\" | ${JSON_PATH} = env.NEW_CRED | {\"${VAULT_FIELD}\": .}" \
+  | vault kv patch -mount=osd-sre rosa-agent -
+```
+
+> [!NOTE]
+> `kv patch` performs a recursive JSON merge-patch: it merges objects at every
+> nesting level, so sibling keys you do not mention are preserved. It cannot
+> *delete* a key — an absent key is kept as-is. If you need to remove a key,
+> use `vault kv put` with the complete secret — but that replaces everything.
 
 Verify the new version was written:
 
@@ -166,8 +203,18 @@ GATEWAY="<gateway-registration>"
 `env` is required: a `${VAR}=value command` prefix is not an assignment in
 bash, it fails with `command not found`.
 
+For flat fields:
+
 ```bash
-env "${CREDENTIAL_ENV}=$(vault kv get -mount=osd-sre -field="${CREDENTIAL_FIELD}" rosa-agent)" \
+env "${CREDENTIAL_ENV}=$(vault kv get -mount=osd-sre -field="${VAULT_FIELD}" rosa-agent)" \
+  OPENSHELL_VAULT_FIELD_PREFIX="${PREFIX}" \
+  openshellctl -g "${GATEWAY}" provider update "${PROVIDER_NAME}" --credential "${CREDENTIAL_ENV}"
+```
+
+For nested fields:
+
+```bash
+env "${CREDENTIAL_ENV}=$(vault kv get -mount=osd-sre -format=json rosa-agent | jq -r ".data.data.\"${VAULT_FIELD}\"${JSON_PATH}")" \
   OPENSHELL_VAULT_FIELD_PREFIX="${PREFIX}" \
   openshellctl -g "${GATEWAY}" provider update "${PROVIDER_NAME}" --credential "${CREDENTIAL_ENV}"
 ```
@@ -198,8 +245,19 @@ OPENSHELL_VAULT_FIELD_PREFIX="${PREFIX}" \
 PROVIDER_TYPE="<provider-type>"
 ```
 
+For flat fields:
+
 ```bash
-env "${CREDENTIAL_ENV}=$(vault kv get -mount=osd-sre -field="${CREDENTIAL_FIELD}" rosa-agent)" \
+env "${CREDENTIAL_ENV}=$(vault kv get -mount=osd-sre -field="${VAULT_FIELD}" rosa-agent)" \
+  OPENSHELL_VAULT_FIELD_PREFIX="${PREFIX}" \
+  openshellctl -g "${GATEWAY}" provider create --name "${PROVIDER_NAME}" \
+    --type "${PROVIDER_TYPE}" --global-profile --credential "${CREDENTIAL_ENV}"
+```
+
+For nested fields:
+
+```bash
+env "${CREDENTIAL_ENV}=$(vault kv get -mount=osd-sre -format=json rosa-agent | jq -r ".data.data.\"${VAULT_FIELD}\"${JSON_PATH}")" \
   OPENSHELL_VAULT_FIELD_PREFIX="${PREFIX}" \
   openshellctl -g "${GATEWAY}" provider create --name "${PROVIDER_NAME}" \
     --type "${PROVIDER_TYPE}" --global-profile --credential "${CREDENTIAL_ENV}"
@@ -261,15 +319,27 @@ authentication errors.
 If the new credential causes failures, restore the previous value of this one
 field from the version recorded in Step 2 and re-run the provider update.
 
+For flat fields:
+
 ```bash
-vault kv patch -mount=osd-sre rosa-agent \
-  "${CREDENTIAL_FIELD}=$(vault kv get -mount=osd-sre -version="${PREV_VERSION}" \
-    -field="${CREDENTIAL_FIELD}" rosa-agent)"
+vault kv get -mount=osd-sre -version="${PREV_VERSION}" -format=json rosa-agent \
+  | jq "{\"${VAULT_FIELD}\": .data.data.\"${VAULT_FIELD}\"}" \
+  | vault kv patch -mount=osd-sre rosa-agent -
+```
+
+For nested fields, extract the previous version's object and pipe it as JSON:
+
+```bash
+vault kv get -mount=osd-sre -version="${PREV_VERSION}" -format=json rosa-agent \
+  | jq "{\"${VAULT_FIELD}\": .data.data.\"${VAULT_FIELD}\"}" \
+  | vault kv patch -mount=osd-sre rosa-agent -
 ```
 
 > [!CAUTION]
 > Do not use `vault kv rollback` here: it restores the whole secret, which
 > reverts every provider's credential changed since `PREV_VERSION`.
+> A merge-patch restore also does not remove keys added after the old version;
+> if that matters, use `vault kv put` with the complete secret instead.
 
 Then repeat Step 3 (or `make provider` for a managed provider) for each
 affected gateway environment to propagate the restored credential.
@@ -286,8 +356,9 @@ stored in Vault field `my-credential-token` and injected via environment
 variable `MY_TOKEN`:
 
 ```bash
-# Set variables
-CREDENTIAL_FIELD="my-credential-token"
+# Set variables (flat field example)
+VAULT_FIELD="my-credential-token"
+JSON_PATH=""
 CREDENTIAL_ENV="MY_TOKEN"
 PROVIDER_NAME="my-provider"
 ```
@@ -298,18 +369,27 @@ vault login -method=oidc -no-print -non-interactive
 ```
 
 ```bash
-# 2. Write the new credential to Vault
-vault kv patch -mount=osd-sre rosa-agent \
-  "${CREDENTIAL_FIELD}=<new-value>"
+# 2. Write the new credential to Vault (flat field)
+read -rs NEW_CRED; export NEW_CRED
+jq -n --arg k "${VAULT_FIELD}" '{($k): env.NEW_CRED}' \
+  | vault kv patch -mount=osd-sre rosa-agent -
 ```
 
 ```bash
 # 3. Update the provider on all three gateways (prefix:registration pairs)
+_read_credential() {
+  if [ -z "${JSON_PATH}" ]; then
+    vault kv get -mount=osd-sre -field="${VAULT_FIELD}" rosa-agent
+  else
+    vault kv get -mount=osd-sre -format=json rosa-agent \
+      | jq -er ".data.data.\"${VAULT_FIELD}\"${JSON_PATH}"
+  fi
+}
 for PAIR in hypershell:rosa-agent \
             hypershell-staging:rosa-agent-bot-staging \
             hypershell-integration:rosa-agent-bot-integration; do
   PREFIX="${PAIR%%:*}"; GATEWAY="${PAIR#*:}"
-  env "${CREDENTIAL_ENV}=$(vault kv get -mount=osd-sre -field="${CREDENTIAL_FIELD}" rosa-agent)" \
+  env "${CREDENTIAL_ENV}=$(_read_credential)" \
     OPENSHELL_VAULT_FIELD_PREFIX="${PREFIX}" \
     openshellctl -g "${GATEWAY}" provider update "${PROVIDER_NAME}" --credential "${CREDENTIAL_ENV}"
 done

@@ -26,7 +26,7 @@
 # Manual provider create. JIRA_API_TOKEN is the only real secret this profile
 # manages — it becomes an opaque, proxy-resolved placeholder inside the
 # sandbox (openshell:resolve:env :*), never a plaintext value:
-#   JIRA_API_TOKEN="$(vault kv get -field=jira-token osd-sre/rosa-agent)" \
+#   JIRA_API_TOKEN="$(vault kv get -mount=osd-sre -format=json rosa-agent | jq -r '.data.data.jira.token')" \
 #     openshellctl -g <gateway> provider create --name rosa-agent-jira \
 #       --type atlassian-jira --global-profile --credential JIRA_API_TOKEN
 #

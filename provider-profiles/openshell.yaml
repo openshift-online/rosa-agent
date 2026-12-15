@@ -41,7 +41,7 @@
 # Create the provider. The secret never hits argv — it is read from env by
 # openshellctl (ParseCredentialPairs with os.Getenv) when --credential is
 # passed as a bare KEY. Supply it by Vault substitution so it is never stored:
-#   env OPENSHELL_OIDC_CLIENT_SECRET="$(vault kv get -field=hypershell-oidc-client-secret osd-sre/rosa-agent)" \
+#   env OPENSHELL_OIDC_CLIENT_SECRET="$(vault kv get -mount=osd-sre -format=json rosa-agent | jq -r '.data.data.hypershell.production.oidc."client-secret"')" \
 #     openshellctl -g <gateway> provider create --name rosa-agent-openshell \
 #       --type openshell --global-profile --credential OPENSHELL_OIDC_CLIENT_SECRET
 #
@@ -63,7 +63,7 @@ description: Lets a sandboxed agent mint its own gateway token via OIDC client_c
 category: other
 credentials:
 - name: oidc_client_secret
-  description: OIDC client_credentials secret for the rosa-agent HyperShell service account (Vault osd-sre/rosa-agent field hypershell-oidc-client-secret)
+  description: OIDC client_credentials secret for the rosa-agent HyperShell service account (Vault osd-sre/rosa-agent field hypershell.production.oidc.client-secret)
   env_vars:
   - OPENSHELL_OIDC_CLIENT_SECRET
   required: true
