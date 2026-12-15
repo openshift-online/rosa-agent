@@ -10,8 +10,8 @@
 #   Phase 1 (no proposal yet):  runs pmr-remediation-analysis in a sandbox
 #   Awaiting approval:          prints instructions and exits cleanly
 #   Phase 2 (approved):         runs pmr-action-item in a sandbox
+#   PR open (re-run):           spawns sandbox to detect change requests and act
 #   Revision needed:            runs pmr-action-item (revision mode)
-#   PR open, changes requested: detects via GitHub API; runs pmr-action-item
 #   CI failing:                 runs pmr-action-item (CI-fix mode)
 #   Other states:               reports status and exits
 #
@@ -29,8 +29,6 @@
 #   GATEWAY          optional — openshellctl gateway name; if unset and
 #                    OPENSHELL_GATEWAY is also unset, openshellctl's default
 #                    gateway from its config file is used (omits -g flag)
-#   GITHUB_TOKEN     optional — enables GitHub PR review detection in pr-pending
-#                    state; without it, pr-pending just prints and exits
 
 set -euo pipefail
 
@@ -204,79 +202,6 @@ else:
 "
 }
 
-# ---- GitHub PR state detection ----------------------------------------------
-
-# get_pr_url_from_jira <key>
-# Prints the first GitHub PR URL found in the issue's remote links, or nothing.
-get_pr_url_from_jira() {
-    local key="$1"
-    jira_get "rest/api/3/issue/$key/remotelink" | python3 -I -c "
-import sys, json, re
-try:
-    links = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-for link in links:
-    url = link.get('object', {}).get('url', '')
-    if re.search(r'github\.com/[^/]+/[^/]+/pull/[0-9]+', url):
-        print(url)
-        break
-"
-}
-
-# check_github_pr_state <pr_url>
-# Outputs CHANGES_REQUESTED, OK, or UNKNOWN (no token / parse error / API error).
-# Uses latest review state per reviewer — an APPROVED after CHANGES_REQUESTED
-# means the reviewer is satisfied and their earlier request is superseded.
-check_github_pr_state() {
-    local pr_url="$1"
-    local token="${GITHUB_TOKEN:-}"
-
-    if [[ -z "$token" ]]; then
-        echo "UNKNOWN"
-        return
-    fi
-
-    local owner repo number
-    if ! [[ "$pr_url" =~ github\.com/([^/]+)/([^/]+)/pull/([0-9]+) ]]; then
-        echo "UNKNOWN"
-        return
-    fi
-    owner="${BASH_REMATCH[1]}"
-    repo="${BASH_REMATCH[2]}"
-    number="${BASH_REMATCH[3]}"
-
-    curl -sS \
-        -H "Authorization: Bearer $token" \
-        -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/$owner/$repo/pulls/$number/reviews" \
-    | python3 -I -c "
-import sys, json
-
-try:
-    reviews = json.load(sys.stdin)
-    if not isinstance(reviews, list):
-        print('UNKNOWN')
-        sys.exit(0)
-except Exception:
-    print('UNKNOWN')
-    sys.exit(0)
-
-# Latest review state per reviewer wins (reviews are ordered chronologically)
-reviewer_states = {}
-for r in reviews:
-    login = r.get('user', {}).get('login', '')
-    state = r.get('state', '')
-    if login and state and state != 'COMMENTED':
-        reviewer_states[login] = state
-
-if any(s == 'CHANGES_REQUESTED' for s in reviewer_states.values()):
-    print('CHANGES_REQUESTED')
-else:
-    print('OK')
-"
-}
-
 # ---- sandbox launch ---------------------------------------------------------
 
 spawn_sandbox() {
@@ -407,27 +332,10 @@ case "$STATE" in
         ;;
 
     pr-pending)
-        info "PR is open. Checking GitHub for change requests..."
-        pr_url=$(get_pr_url_from_jira "$TICKET")
-        if [[ -n "$pr_url" ]]; then
-            gh_state=$(check_github_pr_state "$pr_url")
-            if [[ "$gh_state" == "CHANGES_REQUESTED" ]]; then
-                info "GitHub shows changes requested on PR. Running pmr-action-item (revision mode)..."
-                spawn_sandbox "$SANDBOX_NAME" "/pmr-action-item $TICKET"
-                echo ""
-                echo "  Revision complete. Check $TICKET_URL for the updated PR."
-            else
-                echo "  A PR is open and awaiting review."
-                echo "  PR: $pr_url"
-                echo "  Check $TICKET_URL for the PR link."
-                if [[ "$gh_state" == "UNKNOWN" ]]; then
-                    note "Set GITHUB_TOKEN to enable automatic change-request detection."
-                fi
-            fi
-        else
-            echo "  A PR is open and awaiting review."
-            echo "  Check $TICKET_URL for the PR link."
-        fi
+        info "PR is open. Spawning sandbox to check for change requests and act..."
+        spawn_sandbox "$SANDBOX_NAME" "Ticket $TICKET has an open PR (Jira label: pmr-pr-pending). Check whether any reviewer has requested changes: (1) read the Jira ticket comments for reviewer feedback, (2) find the linked GitHub PR URL in the ticket remote links and check the PR review state via the GitHub REST API. If CHANGES_REQUESTED reviews are present on the PR OR Jira comments contain reviewer feedback asking for changes, run /pmr-action-item $TICKET — it will detect revision mode automatically from the ticket labels and Jira comments. If the PR has no change requests and is simply awaiting an initial review, post a brief Jira comment noting no action was taken and exit."
+        echo ""
+        echo "  Sandbox complete. Check $TICKET_URL for status."
         ;;
 
     wip)
