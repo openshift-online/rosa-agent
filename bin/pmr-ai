@@ -211,9 +211,8 @@ spawn_sandbox() {
     info "Launching sandbox: $name (gateway: $gw_label)"
     note "Prompt: $prompt"
     echo ""
-    note "The sandbox runs non-interactively — no output will appear here."
-    note "The agent will post its results directly to $TICKET in Jira."
-    note "This typically takes 5-15 minutes."
+    note "The agent runs in a sandbox and posts results directly to $TICKET in Jira."
+    note "This typically takes 5-15 minutes. A summary will appear here when done."
     echo ""
 
     if ! openshellctl "${GATEWAY_FLAG[@]}" sandbox create \
