@@ -4,7 +4,7 @@
 # field coordinates — never secret values), and optional refresh strategy.
 #
 # Usage:
-#   make providers              # provision all five providers
+#   make providers              # provision all six providers
 #   make provider PROVIDER=rosa-agent-github  # provision one
 #   make providers-dry-run      # show argv sequences without executing
 #   make check-providers        # validate this file (also wired into make lint)
@@ -25,7 +25,8 @@ providers:
     global_profile: true
     credentials:
       - key: OPENSHELL_OIDC_CLIENT_SECRET
-        vault_field: hypershell-oidc-client-secret
+        vault_field: hypershell
+        json_path: .production.oidc.client-secret
     pin_gateway_token: true
 
   - name: rosa-agent-github
@@ -34,7 +35,8 @@ providers:
     global_profile: true
     credentials:
       - key: GH_TOKEN
-        vault_field: github-token
+        vault_field: github
+        json_path: .token
 
   - name: rosa-agent-jira
     profile: atlassian-jira
@@ -42,7 +44,8 @@ providers:
     global_profile: true
     credentials:
       - key: JIRA_API_TOKEN
-        vault_field: jira-token
+        vault_field: jira
+        json_path: .token
 
   - name: rosa-agent-pagerduty
     profile: pagerduty
@@ -54,6 +57,7 @@ providers:
     refresh:
       strategy: oauth2-client-credentials
       credential_key: PAGERDUTY_ACCESS_TOKEN
+      # PagerDuty fields are still flat in the vault secret (not yet nested).
       material:
         - key: client_id
           vault_field: pagerduty-oauth-client-id
@@ -83,5 +87,25 @@ providers:
         - key: private_key
           vault_field: google-rosa-general-service-account-keyfile
           json_path: .private_key
+          secret: true
+      rotate_after_configure: true
+
+  - name: rosa-agent-ocm
+    profile: ocm
+    profile_file: provider-profiles/ocm.yaml
+    global_profile: true
+    credentials:
+      - key: OCM_TOKEN
+        literal: placeholder
+    refresh:
+      strategy: oauth2-client-credentials
+      credential_key: OCM_TOKEN
+      material:
+        - key: client_id
+          vault_field: ocm
+          json_path: .client-id
+        - key: client_secret
+          vault_field: ocm
+          json_path: .client-secret
           secret: true
       rotate_after_configure: true

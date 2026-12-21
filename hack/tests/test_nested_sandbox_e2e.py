@@ -32,6 +32,23 @@ def _write(path, content, mode=0o755):
     return path
 
 
+_FAKE_VAULT_JSON = '{"data":{"data":{"hypershell":{"production":{"gateway-endpoint":"https://fake-gw:443","gateway":"fake-gw","oidc":{"issuer":"https://fake-issuer","client-id":"fake-client-id","audience":"fake-audience","client-secret":"fake-secret"}},"integration":{"gateway-endpoint":"https://fake-gw-int:443","gateway":"fake-gw-int","oidc":{"issuer":"https://fake-issuer-int","client-id":"fake-client-id-int","audience":"fake-audience-int","client-secret":"fake-secret-int"}},"staging":{"gateway-endpoint":"https://fake-gw-stg:443","gateway":"fake-gw-stg","oidc":{"issuer":"https://fake-issuer-stg","client-id":"fake-client-id-stg","audience":"fake-audience-stg","client-secret":"fake-secret-stg"}}}}}}'
+
+_FAKE_VAULT_SCRIPT = textwrap.dedent(f"""\
+    #!/usr/bin/env bash
+    if [[ "$*" == *"-format=json"* ]] || [[ "$*" == *"-format json"* ]]; then
+        echo '{_FAKE_VAULT_JSON}'
+    else
+        echo "dummy-value"
+    fi
+""")
+
+
+def _write_fake_vault(vault_dir):
+    """Write a fake vault binary that returns nested JSON for -format=json calls."""
+    _write(vault_dir / "vault", _FAKE_VAULT_SCRIPT)
+
+
 def _minimal_env(vault_dir, fake_bin_dir):
     """Minimal environment for the E2E script: Vault and openshellctl are faked."""
     return {
@@ -71,11 +88,7 @@ class TestCleanup(unittest.TestCase):
             encoding="utf-8",
         )
 
-        vault_script = textwrap.dedent("""\
-            #!/usr/bin/env bash
-            echo "dummy-value"
-        """)
-        _write(vault_dir / "vault", vault_script)
+        _write_fake_vault(vault_dir)
 
         ctl_script = textwrap.dedent(f"""\
             #!/usr/bin/env bash
@@ -196,7 +209,7 @@ class TestParamAssembly(unittest.TestCase):
 
         create_log = self.tmp / "create_calls.log"
 
-        _write(vault_dir / "vault", "#!/usr/bin/env bash\necho 'dummy-value'\n")
+        _write_fake_vault(vault_dir)
 
         # Return an empty JSON array for sandbox list (cleanup has nothing to do).
         list_json = self.tmp / "sandbox_list.json"
@@ -327,7 +340,7 @@ class TestScriptContent(unittest.TestCase):
         list_json = self.tmp / "sandbox_list.json"
         list_json.write_text("[]", encoding="utf-8")
 
-        _write(vault_dir / "vault", "#!/usr/bin/env bash\necho 'dummy-value'\n")
+        _write_fake_vault(vault_dir)
 
         ctl_script = textwrap.dedent(f"""\
             #!/usr/bin/env bash
