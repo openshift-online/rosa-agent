@@ -8,7 +8,8 @@
 # PMR pipeline phase without requiring any interaction:
 #
 #   Phase 1 (no proposal yet):  runs pmr-remediation-analysis in a sandbox
-#   Awaiting approval:          prints instructions and exits cleanly
+#   Awaiting approval (no feedback): prints instructions and exits cleanly
+#   Reviewer feedback on proposal:   re-runs pmr-remediation-analysis to revise
 #   Phase 2 (approved):         runs pmr-action-item in a sandbox
 #   PR open (re-run):           spawns sandbox to detect change requests and act
 #   Revision needed:            runs pmr-action-item (revision mode)
@@ -175,6 +176,7 @@ SIGNAL_RE = re.compile(
     r'\b(approved|lgtm|looks\s+good|go\s+ahead|ship\s+it|implement|proceed|yes)\b',
     re.IGNORECASE)
 
+latest_bot_ts = ''
 latest_approval_ts = ''
 latest_nonbot_ts = ''
 
@@ -188,17 +190,24 @@ for c in comments:
                 body += inline.get('text', '')
             elif inline.get('type') == 'mention':
                 body += inline.get('attrs', {}).get('text', '')
-    if author_type != 'app':
+    if author_type == 'app':
+        if ts > latest_bot_ts:
+            latest_bot_ts = ts
+    else:
         if ts > latest_nonbot_ts:
             latest_nonbot_ts = ts
         if APPROVAL_RE.search(body) and SIGNAL_RE.search(body):
             if ts > latest_approval_ts:
                 latest_approval_ts = ts
 
-if latest_approval_ts and latest_approval_ts >= latest_nonbot_ts:
+if not latest_nonbot_ts:
+    print('PENDING')
+elif latest_approval_ts and latest_approval_ts >= latest_nonbot_ts:
     print('APPROVED')
+elif latest_nonbot_ts > latest_bot_ts:
+    print('REVISION_REQUESTED')
 else:
-    print('NOT_APPROVED')
+    print('PENDING')
 "
 }
 
@@ -296,15 +305,27 @@ case "$STATE" in
         ;;
 
     ready)
-        info "Proposal exists. Checking for approval comment..."
+        info "Proposal exists. Checking for approval or reviewer feedback..."
         approval=$(check_approval "$TICKET")
         if [[ "$approval" == "APPROVED" ]]; then
             info "Approval detected. Running pmr-action-item..."
             spawn_sandbox "$SANDBOX_NAME" "/pmr-action-item $TICKET"
             echo ""
             echo "  Implementation complete. Check $TICKET_URL for the PR link."
+        elif [[ "$approval" == "REVISION_REQUESTED" ]]; then
+            info "Reviewer feedback found. Running pmr-remediation-analysis to revise proposal..."
+            spawn_sandbox "$SANDBOX_NAME" "/pmr-remediation-analysis $TICKET"
+            echo ""
+            echo "  Revised proposal posted. Review it at:"
+            echo "    $TICKET_URL"
+            echo ""
+            echo "  When ready, comment on the ticket:"
+            echo "    @rosa-agent approved"
+            echo ""
+            echo "  Then re-run:"
+            echo "    $0 $TICKET"
         else
-            echo "  No approval comment found yet."
+            echo "  No approval or reviewer feedback found yet."
             echo ""
             echo "  Review the proposal at:"
             echo "    $TICKET_URL"
